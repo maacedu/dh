@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="elnathanFavGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+  </defs>
+  <rect width="36" height="36" rx="9" fill="url(#elnathanFavGrad)" />
+  <rect x="0.5" y="0.5" width="35" height="35" rx="8.5" stroke="#FFFFFF" stroke-opacity="0.16" />
+  <path
+    d="M8 12h12.5v10H8V12Zm12.5 3.5h4.7L28 19v3h-7.5v-6.5Z"
+    stroke="#FFFFFF"
+    stroke-width="1.8"
+    stroke-linejoin="round"
+  />
+  <circle cx="12.5" cy="24.2" r="2.1" fill="#FFFFFF" />
+  <circle cx="24.5" cy="24.2" r="2.1" fill="#FFFFFF" />
+</svg>

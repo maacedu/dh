@@ -8,7 +8,7 @@ interface EditableCellProps {
   mono?: boolean;
   displayValue?: string;
   requiredPending?: boolean;
-  tone?: 'default' | 'emerald';
+  tone?: 'default' | 'emerald' | 'red';
   onSave: (nextValue: string) => Promise<void> | void;
   onError?: (err: unknown) => void;
 }
@@ -85,6 +85,7 @@ export function EditableCell({
   const isEmpty = !value.trim();
   const shown = displayValue ?? (isEmpty ? placeholder : value);
   const isEmerald = tone === 'emerald';
+  const isRed = tone === 'red';
 
   return (
     <button
@@ -94,7 +95,9 @@ export function EditableCell({
       className={`group flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1 text-left text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
         isEmerald
           ? 'hover:bg-emerald-500/15'
-          : 'hover:bg-slate-100/90 dark:hover:bg-white/[0.06]'
+          : isRed
+            ? 'hover:bg-red-500/15'
+            : 'hover:bg-slate-100/90 dark:hover:bg-white/[0.06]'
       } ${saving ? 'opacity-60' : ''}`}
     >
       <span
@@ -105,7 +108,9 @@ export function EditableCell({
               ? 'text-slate-400 dark:text-slate-500'
               : isEmerald
                 ? 'font-medium text-emerald-800 dark:text-emerald-300'
-                : 'text-slate-800 dark:text-slate-200'
+                : isRed
+                  ? 'font-medium text-red-800 dark:text-red-300'
+                  : 'text-slate-800 dark:text-slate-200'
         }`}
       >
         {shown}
@@ -114,7 +119,9 @@ export function EditableCell({
         className={`h-3 w-3 shrink-0 opacity-0 transition-opacity duration-150 group-hover:opacity-80 group-focus-visible:opacity-80 ${
           isEmerald
             ? 'text-emerald-600 dark:text-emerald-400'
-            : 'text-slate-400 dark:text-slate-400'
+            : isRed
+              ? 'text-red-600 dark:text-red-400'
+              : 'text-slate-400 dark:text-slate-400'
         }`}
       />
     </button>

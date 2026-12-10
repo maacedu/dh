@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ExternalLink, Link2, Truck, Unlink, UserCheck, X } from 'lucide-react';
 import type { Documento, Motorista, Proprietario, Veiculo } from '../types/fleet';
 import { formatDatePtBr } from '../lib/compliance';
@@ -25,6 +25,16 @@ export function OwnerDetailDrawer({
   const [selectedMotoristaId, setSelectedMotoristaId] = useState('');
   const [selectedVeiculoId, setSelectedVeiculoId] = useState('');
   const [busyId, setBusyId] = useState('');
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const propNameMap = new Map(proprietarios.map((p) => [p.id, p.nomeCompleto]));
 
@@ -89,8 +99,17 @@ export function OwnerDetailDrawer({
     'rounded-lg border border-slate-300 dark:border-white/[0.1] bg-white dark:bg-[#0B0F17] px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200 focus:border-blue-500 focus:outline-none';
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs">
-      <div className="flex h-full w-full max-w-2xl flex-col border-l border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#0F1520] shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Ficha de ${proprietario.nomeCompleto}`}
+    >
+      <div
+        className="flex h-full w-full max-w-2xl flex-col border-l border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#0F1520] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-start justify-between border-b border-slate-200/80 dark:border-white/[0.07] px-6 py-5">
           <div>
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -165,13 +184,16 @@ export function OwnerDetailDrawer({
               <div className="divide-y divide-slate-200/80 dark:divide-white/[0.06] overflow-hidden rounded-lg border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#0B0F17]">
                 {linkedMotoristas.map((m) => {
                   const approved = m.situacaoCadastral === 'aprovado';
+                  const declined = m.situacaoCadastral === 'declinio';
                   return (
                     <div
                       key={m.id}
                       className={`flex items-center justify-between gap-3 px-4 py-3 text-xs ${
                         approved
                           ? 'bg-emerald-50/85 dark:bg-emerald-950/35'
-                          : ''
+                          : declined
+                            ? 'bg-red-50/85 dark:bg-red-950/35'
+                            : ''
                       }`}
                     >
                       <div>
@@ -179,7 +201,9 @@ export function OwnerDetailDrawer({
                           className={`font-medium ${
                             approved
                               ? 'text-emerald-800 dark:text-emerald-300'
-                              : 'text-slate-900 dark:text-white'
+                              : declined
+                                ? 'text-red-800 dark:text-red-300'
+                                : 'text-slate-900 dark:text-white'
                           }`}
                         >
                           {m.nomeCompleto}
@@ -188,10 +212,13 @@ export function OwnerDetailDrawer({
                           className={`mt-0.5 font-mono tabular-nums ${
                             approved
                               ? 'text-emerald-700/90 dark:text-emerald-300/80'
-                              : 'text-slate-500 dark:text-slate-400'
+                              : declined
+                                ? 'text-red-700/90 dark:text-red-300/80'
+                                : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
-                          CPF: {m.cpf || '—'} · CNH: {m.cnh || '—'} ({m.categoriaCnh || '-'}) · Validade: {formatDatePtBr(m.validadeCnh)}
+                          CPF: {m.cpf || '—'} · CNH: {m.cnh || '—'}
+                          {m.tipoVeiculo ? ` · Veículo: ${m.tipoVeiculo}` : ''}
                         </p>
                       </div>
                       <div className="flex items-center gap-3 shrink-0">

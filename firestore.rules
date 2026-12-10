@@ -40,7 +40,7 @@ service cloud.firestore {
     }
 
     function isValidSituacao(val) {
-      return val is string && val.size() <= 32 && val in ['aprovado', 'pendente', 'documentacao_vencida', 'em_analise'];
+      return val is string && val.size() <= 32 && val in ['aprovado', 'declinio', 'pendente', 'documentacao_vencida', 'em_analise'];
     }
 
     function isValidOptionalId(val) {
@@ -115,8 +115,11 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'ownerUid', 'nomeCompleto', 'cpf', 'cnh', 'categoriaCnh', 'validadeCnh',
-        'telefone', 'placa', 'proprietarioId', 'situacaoCadastral', 'camposPendentes',
-        'observacoes', 'rotaPadrao', 'valorDiariaPadrao', 'statusAtualizadoEm', 'createdAt', 'updatedAt'
+        'telefone', 'placa', 'tipoVeiculo', 'proprietarioId', 'situacaoCadastral', 'camposPendentes',
+        'observacoes', 'rotaPadrao', 'kmPadrao', 'valorDiariaPadrao',
+        'chavePix', 'bancoNome', 'pixTitular', 'cep', 'endereco', 'cidadeUf',
+        'contatoEmergenciaNome', 'contatoEmergenciaTelefone', 'motivoDeclinio',
+        'statusAtualizadoEm', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.ownerUid)
       && (data.ownerUid == request.auth.uid || isAdmin())
@@ -127,12 +130,23 @@ service cloud.firestore {
       && data.validadeCnh is string && data.validadeCnh.size() <= 20
       && data.telefone is string && data.telefone.size() <= 40
       && (!('placa' in data) || (data.placa is string && data.placa.size() <= 16))
+      && (!('tipoVeiculo' in data) || (data.tipoVeiculo is string && data.tipoVeiculo.size() <= 20 && data.tipoVeiculo in ['', 'Van', 'HR', 'VUC', 'Médio']))
       && isValidOptionalId(data.proprietarioId)
       && isValidSituacao(data.situacaoCadastral)
       && isValidStringList(data.camposPendentes, 15)
       && (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 500))
       && (!('rotaPadrao' in data) || (data.rotaPadrao is string && data.rotaPadrao.size() <= 160))
+      && (!('kmPadrao' in data) || (data.kmPadrao is number && data.kmPadrao >= 0 && data.kmPadrao <= 100000))
       && (!('valorDiariaPadrao' in data) || (data.valorDiariaPadrao is number && data.valorDiariaPadrao >= 0 && data.valorDiariaPadrao <= 1000000))
+      && (!('chavePix' in data) || (data.chavePix is string && data.chavePix.size() <= 140))
+      && (!('bancoNome' in data) || (data.bancoNome is string && data.bancoNome.size() <= 80))
+      && (!('pixTitular' in data) || (data.pixTitular is string && data.pixTitular.size() <= 140))
+      && (!('cep' in data) || (data.cep is string && data.cep.size() <= 16))
+      && (!('endereco' in data) || (data.endereco is string && data.endereco.size() <= 220))
+      && (!('cidadeUf' in data) || (data.cidadeUf is string && data.cidadeUf.size() <= 80))
+      && (!('contatoEmergenciaNome' in data) || (data.contatoEmergenciaNome is string && data.contatoEmergenciaNome.size() <= 120))
+      && (!('contatoEmergenciaTelefone' in data) || (data.contatoEmergenciaTelefone is string && data.contatoEmergenciaTelefone.size() <= 40))
+      && (!('motivoDeclinio' in data) || (data.motivoDeclinio is string && data.motivoDeclinio.size() <= 300))
       && (!('statusAtualizadoEm' in data) || (data.statusAtualizadoEm is string && data.statusAtualizadoEm.size() <= 32))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -253,7 +267,8 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'ownerUid', 'cliente', 'origem', 'destino', 'dataSaida',
         'valorFrete', 'valorRepasse', 'proprietarioId', 'motoristaId',
-        'veiculoId', 'status', 'observacoes', 'createdAt', 'updatedAt'
+        'veiculoId', 'status', 'tabelaOperacao', 'kmRodado', 'tipoVeiculo',
+        'observacoes', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.ownerUid)
       && (data.ownerUid == request.auth.uid || isAdmin())
@@ -267,6 +282,9 @@ service cloud.firestore {
       && isValidOptionalId(data.motoristaId)
       && isValidOptionalId(data.veiculoId)
       && data.status is string && data.status.size() <= 24 && data.status in ['agendado', 'em_transito', 'entregue', 'faturado', 'cancelado']
+      && (!('tabelaOperacao' in data) || (data.tabelaOperacao is string && data.tabelaOperacao.size() <= 32 && data.tabelaOperacao in ['padrao', 'first_mile_gru']))
+      && (!('kmRodado' in data) || (data.kmRodado is number && data.kmRodado >= 0 && data.kmRodado <= 100000))
+      && (!('tipoVeiculo' in data) || (data.tipoVeiculo is string && data.tipoVeiculo.size() <= 20 && data.tipoVeiculo in ['', 'Van', 'HR', 'VUC', 'Médio']))
       && (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 500))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -279,7 +297,9 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'ownerUid', 'motoristaId', 'proprietarioId', 'veiculoId', 'placa',
-        'data', 'rota', 'turno', 'valorDiaria', 'status', 'observacoes', 'createdAt', 'updatedAt'
+        'data', 'rota', 'turno', 'valorDiaria', 'status',
+        'tabelaOperacao', 'kmRodado', 'tipoVeiculo', 'valorCliente', 'lucroEmpresa',
+        'observacoes', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.ownerUid)
       && (data.ownerUid == request.auth.uid || isAdmin())
@@ -292,7 +312,238 @@ service cloud.firestore {
       && data.turno is string && data.turno.size() <= 24 && data.turno in ['dia_completo', 'meia_diaria', 'extra']
       && data.valorDiaria is number && data.valorDiaria >= 0 && data.valorDiaria <= 100000000
       && data.status is string && data.status.size() <= 24 && data.status in ['trabalhado', 'folga', 'falta', 'feriado']
+      && (!('tabelaOperacao' in data) || (data.tabelaOperacao is string && data.tabelaOperacao.size() <= 32 && data.tabelaOperacao in ['padrao', 'first_mile_gru']))
+      && (!('kmRodado' in data) || (data.kmRodado is number && data.kmRodado >= 0 && data.kmRodado <= 100000))
+      && (!('tipoVeiculo' in data) || (data.tipoVeiculo is string && data.tipoVeiculo.size() <= 20 && data.tipoVeiculo in ['', 'Van', 'HR', 'VUC', 'Médio']))
+      && (!('valorCliente' in data) || (data.valorCliente is number && data.valorCliente >= 0 && data.valorCliente <= 100000000))
+      && (!('lucroEmpresa' in data) || (data.lucroEmpresa is number && data.lucroEmpresa >= -100000000 && data.lucroEmpresa <= 100000000))
       && (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 500))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTarifaTabela(data) {
+      return data.keys().hasAll([
+        'ownerUid', 'tabelaOperacao', 'faixaMin', 'faixaMax',
+        'vanCliente', 'hrCliente', 'vucCliente', 'medioCliente',
+        'vanRepasse', 'hrRepasse', 'vucRepasse', 'medioRepasse',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'tabelaOperacao', 'faixaMin', 'faixaMax',
+        'vanCliente', 'hrCliente', 'vucCliente', 'medioCliente',
+        'vanRepasse', 'hrRepasse', 'vucRepasse', 'medioRepasse',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && (data.ownerUid == request.auth.uid || isAdmin())
+      && data.tabelaOperacao is string && data.tabelaOperacao.size() <= 32 && data.tabelaOperacao in ['padrao', 'first_mile_gru']
+      && data.faixaMin is number && data.faixaMin >= 0 && data.faixaMin <= 100000
+      && data.faixaMax is number && data.faixaMax >= data.faixaMin && data.faixaMax <= 100000
+      && data.vanCliente is number && data.vanCliente >= 0 && data.vanCliente <= 100000000
+      && data.hrCliente is number && data.hrCliente >= 0 && data.hrCliente <= 100000000
+      && data.vucCliente is number && data.vucCliente >= 0 && data.vucCliente <= 100000000
+      && data.medioCliente is number && data.medioCliente >= 0 && data.medioCliente <= 100000000
+      && data.vanRepasse is number && data.vanRepasse >= 0 && data.vanRepasse <= 100000000
+      && data.hrRepasse is number && data.hrRepasse >= 0 && data.hrRepasse <= 100000000
+      && data.vucRepasse is number && data.vucRepasse >= 0 && data.vucRepasse <= 100000000
+      && data.medioRepasse is number && data.medioRepasse >= 0 && data.medioRepasse <= 100000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMotoristaAcesso(data) {
+      return data.keys().hasAll([
+        'ownerUid', 'motoristaId', 'driverUid', 'motoristaNome',
+        'portalLogin', 'authEmail', 'ativo', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'motoristaId', 'driverUid', 'motoristaNome',
+        'portalLogin', 'authEmail', 'ativo',
+        'telefoneContato', 'recoveryEmail', 'inviteHash', 'selfRegistered',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && isValidId(data.motoristaId)
+      && isValidOptionalId(data.driverUid)
+      && data.motoristaNome is string && data.motoristaNome.size() >= 1 && data.motoristaNome.size() <= 200
+      && data.portalLogin is string && data.portalLogin.size() >= 1 && data.portalLogin.size() <= 120
+      && data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 160
+      && data.ativo is bool
+      && (!('telefoneContato' in data) || (data.telefoneContato is string && data.telefoneContato.size() <= 40))
+      && (!('recoveryEmail' in data) || (data.recoveryEmail is string && data.recoveryEmail.size() <= 160))
+      && (!('inviteHash' in data) || (data.inviteHash is string && data.inviteHash.size() <= 128))
+      && (!('selfRegistered' in data) || data.selfRegistered is bool)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMotoristaConvite(data) {
+      return data.keys().hasAll([
+        'ownerUid', 'motoristaId', 'motoristaNome', 'telefoneDigits',
+        'telefoneMascarado', 'ativo', 'claimed', 'claimedByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'motoristaId', 'motoristaNome', 'telefoneDigits',
+        'telefoneMascarado', 'ativo', 'claimed', 'claimedByUid', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && isValidId(data.motoristaId)
+      && data.motoristaNome is string && data.motoristaNome.size() >= 1 && data.motoristaNome.size() <= 200
+      && data.telefoneDigits is string && data.telefoneDigits.size() >= 8 && data.telefoneDigits.size() <= 20
+      && data.telefoneMascarado is string && data.telefoneMascarado.size() <= 32
+      && data.ativo is bool
+      && data.claimed is bool
+      && isValidOptionalId(data.claimedByUid)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMotoristaLoginRota(data) {
+      return data.keys().hasAll([
+        'ownerUid', 'motoristaId', 'driverUid', 'authEmail', 'hasRealEmail', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'motoristaId', 'driverUid', 'authEmail', 'hasRealEmail', 'createdAt', 'updatedAt'
+      ])
+      && isValidOptionalId(data.ownerUid)
+      && isValidOptionalId(data.motoristaId)
+      && isValidOptionalId(data.driverUid)
+      && data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 160
+      && data.hasRealEmail is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMotoristaSolicitacao(data) {
+      return data.keys().hasAll([
+        'ownerUid', 'driverUid', 'nomeCompleto', 'cpf', 'telefone', 'telefoneDigits',
+        'placa', 'tipoVeiculo', 'recoveryEmail', 'authEmail', 'status', 'motoristaId',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'driverUid', 'nomeCompleto', 'cpf', 'telefone', 'telefoneDigits',
+        'placa', 'tipoVeiculo', 'cnh', 'chavePix', 'bancoNome', 'pixTitular',
+        'cep', 'endereco', 'cidadeUf', 'contatoEmergenciaNome', 'contatoEmergenciaTelefone',
+        'cnhArquivoUrl', 'cnhStoragePath', 'crlvArquivoUrl', 'crlvStoragePath',
+        'recoveryEmail', 'authEmail', 'status', 'motoristaId',
+        'observacoes', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && isValidId(data.driverUid)
+      && data.nomeCompleto is string && data.nomeCompleto.size() >= 2 && data.nomeCompleto.size() <= 200
+      && data.cpf is string && data.cpf.size() >= 6 && data.cpf.size() <= 20
+      && data.telefone is string && data.telefone.size() >= 8 && data.telefone.size() <= 40
+      && data.telefoneDigits is string && data.telefoneDigits.size() >= 8 && data.telefoneDigits.size() <= 20
+      && data.placa is string && data.placa.size() <= 16
+      && data.tipoVeiculo is string && data.tipoVeiculo.size() <= 20 && data.tipoVeiculo in ['', 'Van', 'HR', 'VUC', 'Médio']
+      && (!('cnh' in data) || (data.cnh is string && data.cnh.size() <= 30))
+      && (!('chavePix' in data) || (data.chavePix is string && data.chavePix.size() <= 140))
+      && (!('bancoNome' in data) || (data.bancoNome is string && data.bancoNome.size() <= 80))
+      && (!('pixTitular' in data) || (data.pixTitular is string && data.pixTitular.size() <= 140))
+      && (!('cep' in data) || (data.cep is string && data.cep.size() <= 16))
+      && (!('endereco' in data) || (data.endereco is string && data.endereco.size() <= 220))
+      && (!('cidadeUf' in data) || (data.cidadeUf is string && data.cidadeUf.size() <= 80))
+      && (!('contatoEmergenciaNome' in data) || (data.contatoEmergenciaNome is string && data.contatoEmergenciaNome.size() <= 120))
+      && (!('contatoEmergenciaTelefone' in data) || (data.contatoEmergenciaTelefone is string && data.contatoEmergenciaTelefone.size() <= 40))
+      && (!('cnhArquivoUrl' in data) || (data.cnhArquivoUrl is string && data.cnhArquivoUrl.size() <= 1200))
+      && (!('cnhStoragePath' in data) || (data.cnhStoragePath is string && data.cnhStoragePath.size() <= 300))
+      && (!('crlvArquivoUrl' in data) || (data.crlvArquivoUrl is string && data.crlvArquivoUrl.size() <= 1200))
+      && (!('crlvStoragePath' in data) || (data.crlvStoragePath is string && data.crlvStoragePath.size() <= 300))
+      && data.recoveryEmail is string && data.recoveryEmail.size() <= 160
+      && data.authEmail is string && data.authEmail.size() >= 3 && data.authEmail.size() <= 160
+      && data.status is string && data.status.size() <= 24 && data.status in ['pendente', 'aprovado', 'recusado']
+      && isValidOptionalId(data.motoristaId)
+      && (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 400))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMotoristaRecuperacao(data) {
+      return data.keys().hasAll([
+        'ownerUid', 'motoristaId', 'motoristaNome', 'telefone', 'telefoneDigits',
+        'phoneHash', 'inviteHash', 'hasRealEmail', 'status', 'canal', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'motoristaId', 'motoristaNome', 'telefone', 'telefoneDigits',
+        'phoneHash', 'inviteHash', 'hasRealEmail', 'status', 'canal', 'observacoes',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && isValidId(data.motoristaId)
+      && data.motoristaNome is string && data.motoristaNome.size() >= 1 && data.motoristaNome.size() <= 200
+      && data.telefone is string && data.telefone.size() >= 8 && data.telefone.size() <= 40
+      && data.telefoneDigits is string && data.telefoneDigits.size() >= 8 && data.telefoneDigits.size() <= 20
+      && data.phoneHash is string && data.phoneHash.size() >= 32 && data.phoneHash.size() <= 128
+      && data.inviteHash is string && data.inviteHash.size() >= 32 && data.inviteHash.size() <= 128
+      && data.hasRealEmail is bool
+      && data.status is string && data.status.size() <= 24 && data.status in ['pendente', 'atendida', 'cancelada']
+      && data.canal is string && data.canal.size() <= 24 && data.canal in ['whatsapp', 'email', 'sms']
+      && (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 400))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPortalConfig(data) {
+      return data.keys().hasAll(['ownerUid', 'empresaNome', 'whatsappCentral', 'updatedAt'])
+      && data.keys().hasOnly(['ownerUid', 'empresaNome', 'whatsappCentral', 'updatedAt'])
+      && isValidId(data.ownerUid)
+      && (data.ownerUid == request.auth.uid || isAdmin())
+      && data.empresaNome is string && data.empresaNome.size() >= 1 && data.empresaNome.size() <= 120
+      && data.whatsappCentral is string && data.whatsappCentral.size() <= 40
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMotoristaExtrato(data) {
+      return data.keys().hasAll([
+        'ownerUid', 'driverUid', 'motoristaId', 'origemTipo', 'origemId',
+        'data', 'rota', 'placa', 'kmRodado', 'tipoVeiculo', 'turno',
+        'status', 'valorRepasse', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerUid', 'driverUid', 'motoristaId', 'origemTipo', 'origemId',
+        'data', 'rota', 'placa', 'kmRodado', 'tipoVeiculo', 'turno',
+        'status', 'valorRepasse', 'observacoes', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerUid)
+      && (data.ownerUid == request.auth.uid || isAdmin())
+      && isValidOptionalId(data.driverUid)
+      && isValidId(data.motoristaId)
+      && data.origemTipo is string && data.origemTipo.size() <= 16 && data.origemTipo in ['diaria', 'frete']
+      && isValidId(data.origemId)
+      && data.data is string && data.data.size() <= 20
+      && data.rota is string && data.rota.size() <= 180
+      && data.placa is string && data.placa.size() <= 16
+      && data.kmRodado is number && data.kmRodado >= 0 && data.kmRodado <= 100000
+      && data.tipoVeiculo is string && data.tipoVeiculo.size() <= 20 && data.tipoVeiculo in ['', 'Van', 'HR', 'VUC', 'Médio']
+      && data.turno is string && data.turno.size() <= 24 && data.turno in ['', 'dia_completo', 'meia_diaria', 'extra']
+      && data.status is string && data.status.size() <= 32
+      && data.status in ['trabalhado', 'folga', 'falta', 'feriado', 'agendado', 'em_transito', 'entregue', 'faturado', 'cancelado']
+      && data.valorRepasse is number && data.valorRepasse >= 0 && data.valorRepasse <= 100000000
+      && (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 500))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMotoristaFinanca(data) {
+      return data.keys().hasAll([
+        'driverUid', 'motoristaId', 'descricao', 'tipo', 'categoria',
+        'valor', 'data', 'pago', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'driverUid', 'motoristaId', 'descricao', 'tipo', 'categoria',
+        'valor', 'data', 'pago', 'observacoes', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.driverUid)
+      && data.driverUid == request.auth.uid
+      && isValidId(data.motoristaId)
+      && data.descricao is string && data.descricao.size() >= 1 && data.descricao.size() <= 200
+      && data.tipo is string && data.tipo.size() <= 20 && data.tipo in ['despesa', 'entrada_extra']
+      && data.categoria is string && data.categoria.size() >= 1 && data.categoria.size() <= 60
+      && data.valor is number && data.valor >= 0 && data.valor <= 100000000
+      && data.data is string && data.data.size() >= 8 && data.data.size() <= 20
+      && data.pago is bool
+      && (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 400))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -358,11 +609,14 @@ service cloud.firestore {
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'nomeCompleto', 'cpf', 'cnh', 'categoriaCnh', 'validadeCnh',
-            'telefone', 'placa', 'proprietarioId', 'situacaoCadastral', 'camposPendentes',
-            'observacoes', 'rotaPadrao', 'valorDiariaPadrao', 'statusAtualizadoEm', 'updatedAt'
+            'telefone', 'placa', 'tipoVeiculo', 'proprietarioId', 'situacaoCadastral', 'camposPendentes',
+            'observacoes', 'rotaPadrao', 'kmPadrao', 'valorDiariaPadrao',
+            'chavePix', 'bancoNome', 'pixTitular', 'cep', 'endereco', 'cidadeUf',
+            'contatoEmergenciaNome', 'contatoEmergenciaTelefone', 'motivoDeclinio',
+            'statusAtualizadoEm', 'updatedAt'
           ]) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['proprietarioId', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['situacaoCadastral', 'statusAtualizadoEm', 'observacoes', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['situacaoCadastral', 'motivoDeclinio', 'statusAtualizadoEm', 'observacoes', 'updatedAt'])
         );
 
       allow delete: if isValidId(motoristaId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
@@ -532,7 +786,8 @@ service cloud.firestore {
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'cliente', 'origem', 'destino', 'dataSaida', 'valorFrete', 'valorRepasse',
-            'proprietarioId', 'motoristaId', 'veiculoId', 'status', 'observacoes', 'updatedAt'
+            'proprietarioId', 'motoristaId', 'veiculoId', 'status',
+            'tabelaOperacao', 'kmRodado', 'tipoVeiculo', 'observacoes', 'updatedAt'
           ]) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
         );
@@ -569,12 +824,337 @@ service cloud.firestore {
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'motoristaId', 'proprietarioId', 'veiculoId', 'placa',
-            'data', 'rota', 'turno', 'valorDiaria', 'status', 'observacoes', 'updatedAt'
+            'data', 'rota', 'turno', 'valorDiaria', 'status',
+            'tabelaOperacao', 'kmRodado', 'tipoVeiculo', 'valorCliente', 'lucroEmpresa',
+            'observacoes', 'updatedAt'
           ]) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'turno', 'updatedAt'])
         );
 
       allow delete: if isValidId(registroId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Tabela de Precos e Repasses por KM e Tipo de Veiculo
+    match /tarifas_tabela/{tarifaId} {
+      allow get: if isValidId(tarifaId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn()
+        && isValidId(tarifaId)
+        && isValidTarifaTabela(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isOwner(incoming().ownerUid) || isAdmin());
+
+      allow update: if isSignedIn()
+        && isValidId(tarifaId)
+        && isValidTarifaTabela(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().ownerUid) || isAdmin())
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'vanCliente', 'hrCliente', 'vucCliente', 'medioCliente',
+            'vanRepasse', 'hrRepasse', 'vucRepasse', 'medioRepasse',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isValidId(tarifaId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Portal do Motorista - Acessos (Configurado pela El Nathan; motorista le somente o proprio vinculo)
+    match /motorista_acessos/{motoristaId} {
+      allow get: if isValidId(motoristaId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().driverUid == request.auth.uid && existing().driverUid != '') ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().driverUid == request.auth.uid && existing().driverUid != '') ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn()
+        && isValidId(motoristaId)
+        && isValidMotoristaAcesso(incoming())
+        && incoming().motoristaId == motoristaId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          ((isOwner(incoming().ownerUid) || isAdmin()) && ownsMotorista(incoming().motoristaId, incoming().ownerUid)) ||
+          (
+            incoming().driverUid == request.auth.uid
+            && incoming().ativo == true
+            && ('inviteHash' in incoming())
+            && isValidId(incoming().inviteHash)
+            && exists(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash))
+            && get(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash)).data.motoristaId == motoristaId
+            && get(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash)).data.ownerUid == incoming().ownerUid
+            && get(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash)).data.ativo == true
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(motoristaId)
+        && isValidMotoristaAcesso(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().motoristaId == existing().motoristaId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            (isOwner(existing().ownerUid) || isAdmin())
+            && (
+              isAdmin() ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'driverUid', 'motoristaNome', 'portalLogin', 'authEmail', 'ativo',
+                'telefoneContato', 'recoveryEmail', 'inviteHash', 'selfRegistered', 'updatedAt'
+              ]) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['ativo', 'updatedAt'])
+            )
+          ) ||
+          (
+            existing().driverUid == ''
+            && incoming().driverUid == request.auth.uid
+            && incoming().ativo == true
+            && ('inviteHash' in incoming())
+            && isValidId(incoming().inviteHash)
+            && exists(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash))
+            && get(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash)).data.motoristaId == motoristaId
+            && get(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash)).data.ownerUid == existing().ownerUid
+            && get(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash)).data.ativo == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'driverUid', 'portalLogin', 'authEmail', 'ativo',
+              'telefoneContato', 'recoveryEmail', 'inviteHash', 'selfRegistered', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(motoristaId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Portal do Motorista - Convites Hasheados (CPF+Telefone) para Primeiro Acesso e Recuperacao
+    match /motorista_convites/{inviteId} {
+      allow get: if isValidId(inviteId);
+      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn()
+        && isValidId(inviteId)
+        && isValidMotoristaConvite(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isOwner(incoming().ownerUid) || isAdmin())
+        && ownsMotorista(incoming().motoristaId, incoming().ownerUid);
+
+      allow update: if isSignedIn()
+        && isValidId(inviteId)
+        && isValidMotoristaConvite(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().motoristaId == existing().motoristaId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(existing().ownerUid) || isAdmin()) ||
+          (
+            existing().ativo == true
+            && incoming().claimed == true
+            && incoming().claimedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['claimed', 'claimedByUid', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(inviteId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Portal do Motorista - Roteamento de Login por Hash de Telefone
+    match /motorista_rotas_login/{phoneHash} {
+      allow get: if isValidId(phoneHash);
+      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn()
+        && isValidId(phoneHash)
+        && isValidMotoristaLoginRota(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().ownerUid != '' && (isOwner(incoming().ownerUid) || isAdmin())) ||
+          incoming().driverUid == request.auth.uid
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(phoneHash)
+        && isValidMotoristaLoginRota(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().ownerUid != '' && (isOwner(existing().ownerUid) || isAdmin())) ||
+          (
+            existing().driverUid == request.auth.uid
+            && incoming().driverUid == existing().driverUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['authEmail', 'hasRealEmail', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(phoneHash) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Portal do Motorista - Solicitacoes de Novo Cadastro (Aguardando Aprovacao da Central)
+    match /motorista_solicitacoes/{solId} {
+      allow get: if isValidId(solId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        existing().driverUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        existing().driverUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn()
+        && isValidId(solId)
+        && isValidMotoristaSolicitacao(incoming())
+        && incoming().driverUid == request.auth.uid
+        && incoming().status == 'pendente'
+        && incoming().motoristaId == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(solId)
+        && isValidMotoristaSolicitacao(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().driverUid == existing().driverUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().ownerUid) || isAdmin())
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'motoristaId', 'observacoes', 'updatedAt'])
+        );
+
+      allow delete: if isValidId(solId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().driverUid == request.auth.uid && existing().status == 'pendente') ||
+        isAdmin()
+      );
+    }
+
+    // Portal do Motorista - Pedidos de Recuperacao de Senha Validados por Hash
+    match /motorista_recuperacoes/{recId} {
+      allow get: if isValidId(recId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(recId)
+        && isValidMotoristaRecuperacao(incoming())
+        && incoming().status == 'pendente'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isValidId(incoming().inviteHash)
+        && exists(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash))
+        && get(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash)).data.motoristaId == incoming().motoristaId
+        && get(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash)).data.ownerUid == incoming().ownerUid
+        && get(/databases/$(database)/documents/motorista_convites/$(incoming().inviteHash)).data.ativo == true;
+
+      allow update: if isSignedIn()
+        && isValidId(recId)
+        && isValidMotoristaRecuperacao(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().motoristaId == existing().motoristaId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().ownerUid) || isAdmin())
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'observacoes', 'updatedAt'])
+        );
+
+      allow delete: if isValidId(recId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Portal do Motorista - Configuracao Operacional Minima
+    match /portal_config/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if false;
+      allow create, update: if isSignedIn()
+        && isValidId(configId)
+        && isValidPortalConfig(incoming())
+        && incoming().updatedAt == request.time
+        && (isOwner(incoming().ownerUid) || isAdmin());
+      allow delete: if isValidId(configId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Portal do Motorista - Extratos Sanitizados (Apenas Repasse; Zero Dados do Cliente/Lucro)
+    match /motorista_extratos/{extratoId} {
+      allow get: if isValidId(extratoId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().driverUid == request.auth.uid && existing().driverUid != '') ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        (existing().driverUid == request.auth.uid && existing().driverUid != '') ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn()
+        && isValidId(extratoId)
+        && isValidMotoristaExtrato(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isOwner(incoming().ownerUid) || isAdmin())
+        && ownsMotorista(incoming().motoristaId, incoming().ownerUid);
+
+      allow update: if isSignedIn()
+        && isValidId(extratoId)
+        && isValidMotoristaExtrato(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().ownerUid) || isAdmin())
+        && ownsMotorista(incoming().motoristaId, existing().ownerUid)
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'driverUid', 'motoristaId', 'origemTipo', 'origemId', 'data', 'rota',
+            'placa', 'kmRodado', 'tipoVeiculo', 'turno', 'status', 'valorRepasse',
+            'observacoes', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['driverUid', 'updatedAt'])
+        );
+
+      allow delete: if isValidId(extratoId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Portal do Motorista - Financas Pessoais Privadas do Motorista
+    match /motorista_financas/{finId} {
+      allow get: if isValidId(finId) && isSignedIn() && (existing().driverUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().driverUid == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn()
+        && isValidId(finId)
+        && isValidMotoristaFinanca(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner(incoming().driverUid);
+
+      allow update: if isSignedIn()
+        && isValidId(finId)
+        && isValidMotoristaFinanca(incoming())
+        && incoming().driverUid == existing().driverUid
+        && incoming().motoristaId == existing().motoristaId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isOwner(existing().driverUid)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'descricao', 'tipo', 'categoria', 'valor', 'data', 'pago', 'observacoes', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(finId) && isSignedIn() && (existing().driverUid == request.auth.uid || isAdmin());
     }
   }
 }

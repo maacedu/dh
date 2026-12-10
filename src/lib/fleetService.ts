@@ -2,12 +2,15 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -15,6 +18,13 @@ import {
   computeMotoristaPendingFields,
   computeVeiculoPendingFields,
 } from './compliance';
+import {
+  removeExtratoByOrigem,
+  syncMotoristaPortalReferences,
+  upsertDiaExtrato,
+  upsertFreteExtrato,
+  upsertMotoristaConvite,
+} from './driverPortalService';
 import type {
   CategoriaFinanceira,
   DiaTrabalhado,
@@ -22,8 +32,14 @@ import type {
   Frete,
   LancamentoFinanceiro,
   Motorista,
+  MotoristaAcesso,
+  MotoristaExtrato,
+  MotoristaRecuperacao,
+  MotoristaSolicitacao,
   Proprietario,
   SituacaoCadastral,
+  TabelaOperacao,
+  TarifaTabela,
   TipoVeiculo,
   Veiculo,
 } from '../types/fleet';
@@ -32,6 +48,27 @@ function clampMoney(val: number | undefined | null): number {
   const num = Number(val);
   if (!Number.isFinite(num) || num < 0) return 0;
   return Math.min(Math.round(num * 100) / 100, 100000000);
+}
+
+function clampSignedMoney(val: number | undefined | null): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  const rounded = Math.round(num * 100) / 100;
+  return Math.max(-100000000, Math.min(rounded, 100000000));
+}
+
+function clampKm(val: number | undefined | null): number {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.min(Math.round(num * 100) / 100, 100000);
+}
+
+function normalizeTabelaOperacao(val: unknown): TabelaOperacao | undefined {
+  return val === 'padrao' || val === 'first_mile_gru' ? val : undefined;
+}
+
+function normalizeTipoVeiculo(val: unknown): TipoVeiculo {
+  return val === 'Van' || val === 'HR' || val === 'VUC' || val === 'Médio' ? val : '';
 }
 
 function clip(val: string | undefined | null, max: number): string {
@@ -57,40 +94,67 @@ export function subscribeFleetData(
     onCategoriasFinanceiras?: (items: CategoriaFinanceira[]) => void;
     onFretes?: (items: Frete[]) => void;
     onDiasTrabalhados?: (items: DiaTrabalhado[]) => void;
+    onTarifasTabela?: (items: TarifaTabela[]) => void;
+    onMotoristaAcessos?: (items: MotoristaAcesso[]) => void;
+    onMotoristaExtratos?: (items: MotoristaExtrato[]) => void;
+    onMotoristaSolicitacoes?: (items: MotoristaSolicitacao[]) => void;
+    onMotoristaRecuperacoes?: (items: MotoristaRecuperacao[]) => void;
     onError: (err: Error) => void;
   }
 ): Unsubscribe {
+  const QUERY_BOUND = 2000;
+
   const propQuery = isAdminUser
-    ? collection(db, 'proprietarios')
-    : query(collection(db, 'proprietarios'), where('ownerUid', '==', uid));
+    ? query(collection(db, 'proprietarios'), limit(QUERY_BOUND))
+    : query(collection(db, 'proprietarios'), where('ownerUid', '==', uid), limit(QUERY_BOUND));
 
   const motQuery = isAdminUser
-    ? collection(db, 'motoristas')
-    : query(collection(db, 'motoristas'), where('ownerUid', '==', uid));
+    ? query(collection(db, 'motoristas'), limit(QUERY_BOUND))
+    : query(collection(db, 'motoristas'), where('ownerUid', '==', uid), limit(QUERY_BOUND));
 
   const veiQuery = isAdminUser
-    ? collection(db, 'veiculos')
-    : query(collection(db, 'veiculos'), where('ownerUid', '==', uid));
+    ? query(collection(db, 'veiculos'), limit(QUERY_BOUND))
+    : query(collection(db, 'veiculos'), where('ownerUid', '==', uid), limit(QUERY_BOUND));
 
   const docQuery = isAdminUser
-    ? collection(db, 'documentos')
-    : query(collection(db, 'documentos'), where('ownerUid', '==', uid));
+    ? query(collection(db, 'documentos'), limit(QUERY_BOUND))
+    : query(collection(db, 'documentos'), where('ownerUid', '==', uid), limit(QUERY_BOUND));
 
   const finQuery = isAdminUser
-    ? collection(db, 'financeiro')
-    : query(collection(db, 'financeiro'), where('ownerUid', '==', uid));
+    ? query(collection(db, 'financeiro'), limit(QUERY_BOUND))
+    : query(collection(db, 'financeiro'), where('ownerUid', '==', uid), limit(QUERY_BOUND));
 
   const catQuery = isAdminUser
-    ? collection(db, 'categorias_financeiras')
-    : query(collection(db, 'categorias_financeiras'), where('ownerUid', '==', uid));
+    ? query(collection(db, 'categorias_financeiras'), limit(500))
+    : query(collection(db, 'categorias_financeiras'), where('ownerUid', '==', uid), limit(500));
 
   const freteQuery = isAdminUser
-    ? collection(db, 'fretes')
-    : query(collection(db, 'fretes'), where('ownerUid', '==', uid));
+    ? query(collection(db, 'fretes'), limit(QUERY_BOUND))
+    : query(collection(db, 'fretes'), where('ownerUid', '==', uid), limit(QUERY_BOUND));
 
   const diasQuery = isAdminUser
-    ? collection(db, 'dias_trabalhados')
-    : query(collection(db, 'dias_trabalhados'), where('ownerUid', '==', uid));
+    ? query(collection(db, 'dias_trabalhados'), limit(QUERY_BOUND))
+    : query(collection(db, 'dias_trabalhados'), where('ownerUid', '==', uid), limit(QUERY_BOUND));
+
+  const tarifasQuery = isAdminUser
+    ? query(collection(db, 'tarifas_tabela'), limit(500))
+    : query(collection(db, 'tarifas_tabela'), where('ownerUid', '==', uid), limit(500));
+
+  const acessosQuery = isAdminUser
+    ? query(collection(db, 'motorista_acessos'), limit(QUERY_BOUND))
+    : query(collection(db, 'motorista_acessos'), where('ownerUid', '==', uid), limit(QUERY_BOUND));
+
+  const extratosQuery = isAdminUser
+    ? query(collection(db, 'motorista_extratos'), limit(QUERY_BOUND))
+    : query(collection(db, 'motorista_extratos'), where('ownerUid', '==', uid), limit(QUERY_BOUND));
+
+  const solicitacoesQuery = isAdminUser
+    ? query(collection(db, 'motorista_solicitacoes'), limit(500))
+    : query(collection(db, 'motorista_solicitacoes'), where('ownerUid', '==', uid), limit(500));
+
+  const recuperacoesQuery = isAdminUser
+    ? query(collection(db, 'motorista_recuperacoes'), limit(500))
+    : query(collection(db, 'motorista_recuperacoes'), where('ownerUid', '==', uid), limit(500));
 
   const unsub1 = onSnapshot(
     propQuery,
@@ -219,6 +283,94 @@ export function subscribeFleetData(
     }
   );
 
+  const unsub9 = onSnapshot(
+    tarifasQuery,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as TarifaTabela);
+      list.sort((a, b) => a.faixaMin - b.faixaMin);
+      callbacks.onTarifasTabela?.(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'tarifas_tabela');
+      } catch (e) {
+        callbacks.onError(e as Error);
+      }
+    }
+  );
+
+  const unsub10 = onSnapshot(
+    acessosQuery,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as MotoristaAcesso);
+      list.sort((a, b) => a.motoristaNome.localeCompare(b.motoristaNome, 'pt-BR'));
+      callbacks.onMotoristaAcessos?.(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'motorista_acessos');
+      } catch (e) {
+        callbacks.onError(e as Error);
+      }
+    }
+  );
+
+  const unsub11 = onSnapshot(
+    extratosQuery,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as MotoristaExtrato);
+      list.sort((a, b) => (b.data || '').localeCompare(a.data || ''));
+      callbacks.onMotoristaExtratos?.(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'motorista_extratos');
+      } catch (e) {
+        callbacks.onError(e as Error);
+      }
+    }
+  );
+
+  const unsub12 = onSnapshot(
+    solicitacoesQuery,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as MotoristaSolicitacao);
+      list.sort((a, b) => {
+        if (a.status === 'pendente' && b.status !== 'pendente') return -1;
+        if (a.status !== 'pendente' && b.status === 'pendente') return 1;
+        return a.nomeCompleto.localeCompare(b.nomeCompleto, 'pt-BR');
+      });
+      callbacks.onMotoristaSolicitacoes?.(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'motorista_solicitacoes');
+      } catch (e) {
+        callbacks.onError(e as Error);
+      }
+    }
+  );
+
+  const unsub13 = onSnapshot(
+    recuperacoesQuery,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as MotoristaRecuperacao);
+      list.sort((a, b) => {
+        if (a.status === 'pendente' && b.status !== 'pendente') return -1;
+        if (a.status !== 'pendente' && b.status === 'pendente') return 1;
+        return a.motoristaNome.localeCompare(b.motoristaNome, 'pt-BR');
+      });
+      callbacks.onMotoristaRecuperacoes?.(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'motorista_recuperacoes');
+      } catch (e) {
+        callbacks.onError(e as Error);
+      }
+    }
+  );
+
   return () => {
     unsub1();
     unsub2();
@@ -228,6 +380,11 @@ export function subscribeFleetData(
     unsub6();
     unsub7();
     unsub8();
+    unsub9();
+    unsub10();
+    unsub11();
+    unsub12();
+    unsub13();
   };
 }
 
@@ -284,6 +441,87 @@ export async function deleteProprietario(id: string): Promise<void> {
   }
 }
 
+export async function deleteProprietarioCascade(
+  id: string,
+  linkedMotoristas: Motorista[],
+  linkedVeiculos: Veiculo[]
+): Promise<void> {
+  const path = `proprietarios/${id}`;
+  try {
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    for (const m of linkedMotoristas) {
+      ops.push((batch) =>
+        batch.update(doc(db, 'motoristas', m.id), {
+          proprietarioId: '',
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+    for (const v of linkedVeiculos) {
+      ops.push((batch) =>
+        batch.update(doc(db, 'veiculos', v.id), {
+          proprietarioId: '',
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+    ops.push((batch) => batch.delete(doc(db, 'proprietarios', id)));
+
+    const CHUNK = 450;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + CHUNK)) {
+        op(batch);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function syncProprietarioMotoristasBatch(
+  ownerId: string,
+  motoristas: Motorista[],
+  selectedIds: string[]
+): Promise<void> {
+  const selectedSet = new Set(selectedIds);
+  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+  for (const m of motoristas) {
+    const shouldBeLinked = selectedSet.has(m.id);
+    const isCurrentlyLinked = m.proprietarioId === ownerId;
+    if (shouldBeLinked && !isCurrentlyLinked) {
+      ops.push((batch) =>
+        batch.update(doc(db, 'motoristas', m.id), {
+          proprietarioId: clip(ownerId, 128),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    } else if (!shouldBeLinked && isCurrentlyLinked) {
+      ops.push((batch) =>
+        batch.update(doc(db, 'motoristas', m.id), {
+          proprietarioId: '',
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+  }
+  if (ops.length === 0) return;
+
+  const CHUNK = 450;
+  try {
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + CHUNK)) {
+        op(batch);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `proprietarios/${ownerId}`);
+  }
+}
+
 export async function createMotorista(
   uid: string,
   input: Omit<Motorista, 'id' | 'ownerUid' | 'camposPendentes' | 'createdAt' | 'updatedAt'>
@@ -300,11 +538,22 @@ export async function createMotorista(
     validadeCnh: clip(input.validadeCnh, 20),
     telefone: clip(input.telefone, 40),
     placa: clip(input.placa, 16).toUpperCase(),
+    tipoVeiculo: normalizeTipoVeiculo(input.tipoVeiculo),
     proprietarioId: clip(input.proprietarioId, 128),
     situacaoCadastral: input.situacaoCadastral,
     observacoes: clip(input.observacoes, 500),
     rotaPadrao: clip(input.rotaPadrao, 160),
+    kmPadrao: clampKm(input.kmPadrao),
     valorDiariaPadrao: Math.min(clampMoney(input.valorDiariaPadrao), 1000000),
+    chavePix: clip(input.chavePix, 140),
+    bancoNome: clip(input.bancoNome, 80),
+    pixTitular: clip(input.pixTitular, 140),
+    cep: clip(input.cep, 16),
+    endereco: clip(input.endereco, 220),
+    cidadeUf: clip(input.cidadeUf, 80),
+    contatoEmergenciaNome: clip(input.contatoEmergenciaNome, 120),
+    contatoEmergenciaTelefone: clip(input.contatoEmergenciaTelefone, 40),
+    motivoDeclinio: input.situacaoCadastral === 'declinio' ? clip(input.motivoDeclinio, 300) : '',
     statusAtualizadoEm: nowIso,
   };
   const camposPendentes = computeMotoristaPendingFields(payload).slice(0, 15);
@@ -316,9 +565,92 @@ export async function createMotorista(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    void upsertMotoristaConvite(
+      uid,
+      {
+        id,
+        nomeCompleto: payload.nomeCompleto,
+        cpf: payload.cpf,
+        telefone: payload.telefone,
+      },
+      { ativo: true }
+    );
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function importMotoristasBatch(
+  uid: string,
+  items: Array<Omit<Motorista, 'id' | 'ownerUid' | 'camposPendentes' | 'createdAt' | 'updatedAt'>>
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
+  const prepared: Array<{ id: string; data: Record<string, unknown>; invite: Pick<Motorista, 'id' | 'nomeCompleto' | 'cpf' | 'telefone'> }> = [];
+
+  for (const input of items) {
+    const id = generateDocId();
+    const payload = {
+      ownerUid: uid,
+      nomeCompleto: clip(input.nomeCompleto, 200) || 'Motorista Sem Nome',
+      cpf: clip(input.cpf, 20),
+      cnh: clip(input.cnh, 30),
+      categoriaCnh: clip(input.categoriaCnh, 10).toUpperCase(),
+      validadeCnh: clip(input.validadeCnh, 20),
+      telefone: clip(input.telefone, 40),
+      placa: clip(input.placa, 16).toUpperCase(),
+      tipoVeiculo: normalizeTipoVeiculo(input.tipoVeiculo),
+      proprietarioId: clip(input.proprietarioId, 128),
+      situacaoCadastral: input.situacaoCadastral,
+      observacoes: clip(input.observacoes, 500),
+      rotaPadrao: clip(input.rotaPadrao, 160),
+      kmPadrao: clampKm(input.kmPadrao),
+      valorDiariaPadrao: Math.min(clampMoney(input.valorDiariaPadrao), 1000000),
+      chavePix: clip(input.chavePix, 140),
+      bancoNome: clip(input.bancoNome, 80),
+      pixTitular: clip(input.pixTitular, 140),
+      cep: clip(input.cep, 16),
+      endereco: clip(input.endereco, 220),
+      cidadeUf: clip(input.cidadeUf, 80),
+      contatoEmergenciaNome: clip(input.contatoEmergenciaNome, 120),
+      contatoEmergenciaTelefone: clip(input.contatoEmergenciaTelefone, 40),
+      motivoDeclinio: input.situacaoCadastral === 'declinio' ? clip(input.motivoDeclinio, 300) : '',
+      statusAtualizadoEm: nowIso,
+    };
+    const camposPendentes = computeMotoristaPendingFields(payload).slice(0, 15);
+    prepared.push({
+      id,
+      data: {
+        ...payload,
+        camposPendentes,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      invite: {
+        id,
+        nomeCompleto: payload.nomeCompleto,
+        cpf: payload.cpf,
+        telefone: payload.telefone,
+      },
+    });
+  }
+
+  const CHUNK = 400;
+  try {
+    for (let i = 0; i < prepared.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const item of prepared.slice(i, i + CHUNK)) {
+        batch.set(doc(db, 'motoristas', item.id), item.data);
+      }
+      await batch.commit();
+    }
+    for (const item of prepared) {
+      void upsertMotoristaConvite(uid, item.invite, { ativo: true });
+    }
+    return prepared.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'motoristas');
   }
 }
 
@@ -335,11 +667,22 @@ export async function updateMotorista(
       | 'validadeCnh'
       | 'telefone'
       | 'placa'
+      | 'tipoVeiculo'
       | 'proprietarioId'
       | 'situacaoCadastral'
       | 'observacoes'
       | 'rotaPadrao'
+      | 'kmPadrao'
       | 'valorDiariaPadrao'
+      | 'chavePix'
+      | 'bancoNome'
+      | 'pixTitular'
+      | 'cep'
+      | 'endereco'
+      | 'cidadeUf'
+      | 'contatoEmergenciaNome'
+      | 'contatoEmergenciaTelefone'
+      | 'motivoDeclinio'
     >
   >
 ): Promise<void> {
@@ -350,6 +693,15 @@ export async function updateMotorista(
   const nextStatusTimestamp = statusChanged
     ? new Date().toISOString().slice(0, 19) + 'Z'
     : current.statusAtualizadoEm || '';
+
+  const nextSituacao = patch.situacaoCadastral ?? current.situacaoCadastral;
+  const nextMotivoDeclinio =
+    nextSituacao === 'declinio'
+      ? clip(
+          patch.motivoDeclinio !== undefined ? patch.motivoDeclinio : current.motivoDeclinio,
+          300
+        )
+      : '';
 
   const merged: Motorista = {
     ...current,
@@ -370,15 +722,36 @@ export async function updateMotorista(
       patch.placa !== undefined
         ? clip(patch.placa, 16).toUpperCase()
         : (current.placa || ''),
+    tipoVeiculo:
+      patch.tipoVeiculo !== undefined
+        ? normalizeTipoVeiculo(patch.tipoVeiculo)
+        : normalizeTipoVeiculo(current.tipoVeiculo),
     proprietarioId:
       patch.proprietarioId !== undefined ? clip(patch.proprietarioId, 128) : current.proprietarioId,
     observacoes: patch.observacoes !== undefined ? clip(patch.observacoes, 500) : current.observacoes || '',
     rotaPadrao:
       patch.rotaPadrao !== undefined ? clip(patch.rotaPadrao, 160) : current.rotaPadrao || '',
+    kmPadrao:
+      patch.kmPadrao !== undefined ? clampKm(patch.kmPadrao) : clampKm(current.kmPadrao),
     valorDiariaPadrao:
       patch.valorDiariaPadrao !== undefined
         ? Math.min(clampMoney(patch.valorDiariaPadrao), 1000000)
         : Math.min(clampMoney(current.valorDiariaPadrao), 1000000),
+    chavePix: patch.chavePix !== undefined ? clip(patch.chavePix, 140) : current.chavePix || '',
+    bancoNome: patch.bancoNome !== undefined ? clip(patch.bancoNome, 80) : current.bancoNome || '',
+    pixTitular: patch.pixTitular !== undefined ? clip(patch.pixTitular, 140) : current.pixTitular || '',
+    cep: patch.cep !== undefined ? clip(patch.cep, 16) : current.cep || '',
+    endereco: patch.endereco !== undefined ? clip(patch.endereco, 220) : current.endereco || '',
+    cidadeUf: patch.cidadeUf !== undefined ? clip(patch.cidadeUf, 80) : current.cidadeUf || '',
+    contatoEmergenciaNome:
+      patch.contatoEmergenciaNome !== undefined
+        ? clip(patch.contatoEmergenciaNome, 120)
+        : current.contatoEmergenciaNome || '',
+    contatoEmergenciaTelefone:
+      patch.contatoEmergenciaTelefone !== undefined
+        ? clip(patch.contatoEmergenciaTelefone, 40)
+        : current.contatoEmergenciaTelefone || '',
+    motivoDeclinio: nextMotivoDeclinio,
     statusAtualizadoEm: nextStatusTimestamp,
   };
   const camposPendentes = computeMotoristaPendingFields(merged).slice(0, 15);
@@ -392,15 +765,29 @@ export async function updateMotorista(
       validadeCnh: merged.validadeCnh,
       telefone: merged.telefone,
       placa: merged.placa || '',
+      tipoVeiculo: merged.tipoVeiculo || '',
       proprietarioId: merged.proprietarioId,
       situacaoCadastral: merged.situacaoCadastral,
       observacoes: merged.observacoes || '',
       rotaPadrao: merged.rotaPadrao || '',
+      kmPadrao: merged.kmPadrao ?? 0,
       valorDiariaPadrao: merged.valorDiariaPadrao ?? 0,
+      chavePix: merged.chavePix || '',
+      bancoNome: merged.bancoNome || '',
+      pixTitular: merged.pixTitular || '',
+      cep: merged.cep || '',
+      endereco: merged.endereco || '',
+      cidadeUf: merged.cidadeUf || '',
+      contatoEmergenciaNome: merged.contatoEmergenciaNome || '',
+      contatoEmergenciaTelefone: merged.contatoEmergenciaTelefone || '',
+      motivoDeclinio: nextMotivoDeclinio,
       statusAtualizadoEm: nextStatusTimestamp,
       camposPendentes,
       updatedAt: serverTimestamp(),
     });
+    if (current.ownerUid) {
+      void syncMotoristaPortalReferences(current, merged);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -410,6 +797,39 @@ export async function deleteMotorista(id: string): Promise<void> {
   const path = `motoristas/${id}`;
   try {
     await deleteDoc(doc(db, 'motoristas', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteMotoristaCascade(
+  id: string,
+  linkedVeiculos: Veiculo[],
+  validPropIds: Set<string>
+): Promise<void> {
+  const path = `motoristas/${id}`;
+  try {
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+    for (const v of linkedVeiculos) {
+      ops.push((batch) =>
+        batch.update(doc(db, 'veiculos', v.id), {
+          motoristaId: '',
+          proprietarioId:
+            v.proprietarioId && validPropIds.has(v.proprietarioId) ? v.proprietarioId : '',
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+    ops.push((batch) => batch.delete(doc(db, 'motoristas', id)));
+
+    const CHUNK = 450;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + CHUNK)) {
+        op(batch);
+      }
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -594,7 +1014,8 @@ export async function deleteDocumento(id: string): Promise<void> {
 export async function updateSituacaoByEntity(
   entidadeTipo: 'motorista' | 'veiculo' | 'proprietario',
   id: string,
-  situacao: SituacaoCadastral
+  situacao: SituacaoCadastral,
+  motivoDeclinio?: string
 ): Promise<void> {
   const collectionName =
     entidadeTipo === 'motorista'
@@ -607,7 +1028,10 @@ export async function updateSituacaoByEntity(
     await updateDoc(doc(db, collectionName, id), {
       situacaoCadastral: situacao,
       ...(entidadeTipo === 'motorista'
-        ? { statusAtualizadoEm: new Date().toISOString().slice(0, 19) + 'Z' }
+        ? {
+            statusAtualizadoEm: new Date().toISOString().slice(0, 19) + 'Z',
+            motivoDeclinio: situacao === 'declinio' ? clip(motivoDeclinio, 300) : '',
+          }
         : {}),
       updatedAt: serverTimestamp(),
     });
@@ -732,6 +1156,8 @@ export async function createFrete(
 ): Promise<string> {
   const id = generateDocId();
   const path = `fretes/${id}`;
+  const validTabela = normalizeTabelaOperacao(input.tabelaOperacao);
+  const validTipo = normalizeTipoVeiculo(input.tipoVeiculo);
   try {
     await setDoc(doc(db, 'fretes', id), {
       ownerUid: uid,
@@ -745,10 +1171,42 @@ export async function createFrete(
       motoristaId: clip(input.motoristaId, 128),
       veiculoId: clip(input.veiculoId, 128),
       status: input.status,
+      ...(validTabela ? { tabelaOperacao: validTabela } : {}),
+      ...(input.kmRodado !== undefined ? { kmRodado: clampKm(input.kmRodado) } : {}),
+      ...(validTipo ? { tipoVeiculo: validTipo } : {}),
       observacoes: clip(input.observacoes, 500),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    if (clip(input.motoristaId, 128)) {
+      let veiPlaca = '';
+      let veiTipo: TipoVeiculo = validTipo;
+      if (clip(input.veiculoId, 128)) {
+        try {
+          const vSnap = await getDoc(doc(db, 'veiculos', clip(input.veiculoId, 128)));
+          if (vSnap.exists()) {
+            const vData = vSnap.data() as Veiculo;
+            veiPlaca = vData.placa || '';
+            if (!veiTipo) veiTipo = normalizeTipoVeiculo(vData.tipoVeiculo);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      await upsertFreteExtrato(uid, {
+        id,
+        motoristaId: clip(input.motoristaId, 128),
+        origem: clip(input.origem, 120),
+        destino: clip(input.destino, 120),
+        dataSaida: clip(input.dataSaida, 20),
+        placa: veiPlaca,
+        kmRodado: input.kmRodado,
+        tipoVeiculo: veiTipo,
+        status: input.status,
+        valorRepasse: clampMoney(input.valorRepasse),
+        observacoes: clip(input.observacoes, 500),
+      });
+    }
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -770,6 +1228,9 @@ export async function updateFrete(
       | 'motoristaId'
       | 'veiculoId'
       | 'status'
+      | 'tabelaOperacao'
+      | 'kmRodado'
+      | 'tipoVeiculo'
       | 'observacoes'
     >
   >
@@ -786,10 +1247,51 @@ export async function updateFrete(
   if (patch.motoristaId !== undefined) clean.motoristaId = clip(patch.motoristaId, 128);
   if (patch.veiculoId !== undefined) clean.veiculoId = clip(patch.veiculoId, 128);
   if (patch.status !== undefined) clean.status = patch.status;
+  if (patch.tabelaOperacao !== undefined) {
+    const validTabela = normalizeTabelaOperacao(patch.tabelaOperacao);
+    if (validTabela) clean.tabelaOperacao = validTabela;
+  }
+  if (patch.kmRodado !== undefined) clean.kmRodado = clampKm(patch.kmRodado);
+  if (patch.tipoVeiculo !== undefined) clean.tipoVeiculo = normalizeTipoVeiculo(patch.tipoVeiculo);
   if (patch.observacoes !== undefined) clean.observacoes = clip(patch.observacoes, 500);
 
   try {
     await updateDoc(doc(db, 'fretes', id), clean);
+    try {
+      const fSnap = await getDoc(doc(db, 'fretes', id));
+      if (fSnap.exists()) {
+        const fData = fSnap.data() as Frete;
+        let veiPlaca = '';
+        let veiTipo: TipoVeiculo = normalizeTipoVeiculo(fData.tipoVeiculo);
+        if (fData.veiculoId) {
+          try {
+            const vSnap = await getDoc(doc(db, 'veiculos', fData.veiculoId));
+            if (vSnap.exists()) {
+              const vData = vSnap.data() as Veiculo;
+              veiPlaca = vData.placa || '';
+              if (!veiTipo) veiTipo = normalizeTipoVeiculo(vData.tipoVeiculo);
+            }
+          } catch {
+            // ignore
+          }
+        }
+        await upsertFreteExtrato(fData.ownerUid, {
+          id,
+          motoristaId: fData.motoristaId || '',
+          origem: fData.origem || '',
+          destino: fData.destino || '',
+          dataSaida: fData.dataSaida || '',
+          placa: veiPlaca,
+          kmRodado: fData.kmRodado,
+          tipoVeiculo: veiTipo,
+          status: fData.status,
+          valorRepasse: fData.valorRepasse,
+          observacoes: fData.observacoes,
+        });
+      }
+    } catch {
+      // ignore non-fatal sync error
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -799,6 +1301,7 @@ export async function deleteFrete(id: string): Promise<void> {
   const path = `fretes/${id}`;
   try {
     await deleteDoc(doc(db, 'fretes', id));
+    await removeExtratoByOrigem('frete', id);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -810,6 +1313,8 @@ export async function createDiaTrabalhado(
 ): Promise<string> {
   const id = generateDocId();
   const path = `dias_trabalhados/${id}`;
+  const validTabela = normalizeTabelaOperacao(input.tabelaOperacao);
+  const validTipo = normalizeTipoVeiculo(input.tipoVeiculo);
   try {
     await setDoc(doc(db, 'dias_trabalhados', id), {
       ownerUid: uid,
@@ -822,9 +1327,29 @@ export async function createDiaTrabalhado(
       turno: input.turno,
       valorDiaria: clampMoney(input.valorDiaria),
       status: input.status,
+      ...(validTabela ? { tabelaOperacao: validTabela } : {}),
+      ...(input.kmRodado !== undefined ? { kmRodado: clampKm(input.kmRodado) } : {}),
+      ...(validTipo ? { tipoVeiculo: validTipo } : {}),
+      ...(input.valorCliente !== undefined ? { valorCliente: clampMoney(input.valorCliente) } : {}),
+      ...(input.lucroEmpresa !== undefined
+        ? { lucroEmpresa: clampSignedMoney(input.lucroEmpresa) }
+        : {}),
       observacoes: clip(input.observacoes, 500),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    await upsertDiaExtrato(uid, {
+      id,
+      motoristaId: clip(input.motoristaId, 128),
+      data: clip(input.data, 20),
+      rota: clip(input.rota, 160),
+      placa: clip(input.placa, 16).toUpperCase(),
+      kmRodado: input.kmRodado,
+      tipoVeiculo: validTipo,
+      turno: input.turno,
+      status: input.status,
+      valorDiaria: clampMoney(input.valorDiaria),
+      observacoes: clip(input.observacoes, 500),
     });
     return id;
   } catch (error) {
@@ -846,6 +1371,11 @@ export async function updateDiaTrabalhado(
       | 'turno'
       | 'valorDiaria'
       | 'status'
+      | 'tabelaOperacao'
+      | 'kmRodado'
+      | 'tipoVeiculo'
+      | 'valorCliente'
+      | 'lucroEmpresa'
       | 'observacoes'
     >
   >
@@ -861,10 +1391,41 @@ export async function updateDiaTrabalhado(
   if (patch.turno !== undefined) clean.turno = patch.turno;
   if (patch.valorDiaria !== undefined) clean.valorDiaria = clampMoney(patch.valorDiaria);
   if (patch.status !== undefined) clean.status = patch.status;
+  if (patch.tabelaOperacao !== undefined) {
+    const validTabela = normalizeTabelaOperacao(patch.tabelaOperacao);
+    if (validTabela) clean.tabelaOperacao = validTabela;
+  }
+  if (patch.kmRodado !== undefined) clean.kmRodado = clampKm(patch.kmRodado);
+  if (patch.tipoVeiculo !== undefined) clean.tipoVeiculo = normalizeTipoVeiculo(patch.tipoVeiculo);
+  if (patch.valorCliente !== undefined) clean.valorCliente = clampMoney(patch.valorCliente);
+  if (patch.lucroEmpresa !== undefined) {
+    clean.lucroEmpresa = clampSignedMoney(patch.lucroEmpresa);
+  }
   if (patch.observacoes !== undefined) clean.observacoes = clip(patch.observacoes, 500);
 
   try {
     await updateDoc(doc(db, 'dias_trabalhados', id), clean);
+    try {
+      const dSnap = await getDoc(doc(db, 'dias_trabalhados', id));
+      if (dSnap.exists()) {
+        const dData = dSnap.data() as DiaTrabalhado;
+        await upsertDiaExtrato(dData.ownerUid, {
+          id,
+          motoristaId: dData.motoristaId,
+          data: dData.data,
+          rota: dData.rota,
+          placa: dData.placa || '',
+          kmRodado: dData.kmRodado,
+          tipoVeiculo: normalizeTipoVeiculo(dData.tipoVeiculo),
+          turno: dData.turno,
+          status: dData.status,
+          valorDiaria: dData.valorDiaria,
+          observacoes: dData.observacoes,
+        });
+      }
+    } catch {
+      // ignore non-fatal sync error
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -874,6 +1435,66 @@ export async function deleteDiaTrabalhado(id: string): Promise<void> {
   const path = `dias_trabalhados/${id}`;
   try {
     await deleteDoc(doc(db, 'dias_trabalhados', id));
+    await removeExtratoByOrigem('diaria', id);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveTarifaTabela(
+  uid: string,
+  input: Omit<TarifaTabela, 'id' | 'ownerUid' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const tabelaOperacao = normalizeTabelaOperacao(input.tabelaOperacao) || 'padrao';
+  const faixaMin = Math.max(0, Math.min(Math.round(Number(input.faixaMin) || 0), 100000));
+  const faixaMax = Math.max(faixaMin, Math.min(Math.round(Number(input.faixaMax) || faixaMin), 100000));
+  const prices = {
+    vanCliente: clampMoney(input.vanCliente),
+    hrCliente: clampMoney(input.hrCliente),
+    vucCliente: clampMoney(input.vucCliente),
+    medioCliente: clampMoney(input.medioCliente),
+    vanRepasse: clampMoney(input.vanRepasse),
+    hrRepasse: clampMoney(input.hrRepasse),
+    vucRepasse: clampMoney(input.vucRepasse),
+    medioRepasse: clampMoney(input.medioRepasse),
+  };
+
+  if (existingId) {
+    const path = `tarifas_tabela/${existingId}`;
+    try {
+      await updateDoc(doc(db, 'tarifas_tabela', existingId), {
+        ...prices,
+        updatedAt: serverTimestamp(),
+      });
+      return existingId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  const id = `${uid}_${tabelaOperacao}_${faixaMin}_${faixaMax}`;
+  const path = `tarifas_tabela/${id}`;
+  try {
+    await setDoc(doc(db, 'tarifas_tabela', id), {
+      ownerUid: uid,
+      tabelaOperacao,
+      faixaMin,
+      faixaMax,
+      ...prices,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteTarifaTabela(id: string): Promise<void> {
+  const path = `tarifas_tabela/${id}`;
+  try {
+    await deleteDoc(doc(db, 'tarifas_tabela', id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

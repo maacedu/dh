@@ -29,7 +29,7 @@
         "situacaoCadastral": {
           "type": "string",
           "description": "Situação cadastral do proprietário.",
-          "enum": ["aprovado", "pendente", "documentacao_vencida", "em_analise"],
+          "enum": ["aprovado", "declinio", "pendente", "documentacao_vencida", "em_analise"],
           "maxLength": 32
         },
         "observacoes": {
@@ -96,6 +96,12 @@
           "description": "Placa do veículo associado ao motorista (opcional).",
           "maxLength": 16
         },
+        "tipoVeiculo": {
+          "type": "string",
+          "description": "Tipo de veículo do motorista (Van, HR, VUC, Médio ou vazio).",
+          "enum": ["", "Van", "HR", "VUC", "Médio"],
+          "maxLength": 20
+        },
         "proprietarioId": {
           "type": "string",
           "description": "ID do proprietário vinculado ou string vazia.",
@@ -104,7 +110,7 @@
         "situacaoCadastral": {
           "type": "string",
           "description": "Situação cadastral do motorista.",
-          "enum": ["aprovado", "pendente", "documentacao_vencida", "em_analise"],
+          "enum": ["aprovado", "declinio", "pendente", "documentacao_vencida", "em_analise"],
           "maxLength": 32
         },
         "camposPendentes": {
@@ -121,9 +127,58 @@
           "description": "Rota ou operação padrão sugerida ao lançar diárias.",
           "maxLength": 160
         },
+        "kmPadrao": {
+          "type": "number",
+          "description": "Quilometragem padrão (KM final) associada ao motorista para cálculo automático de rota."
+        },
         "valorDiariaPadrao": {
           "type": "number",
           "description": "Valor padrão da diária em BRL."
+        },
+        "chavePix": {
+          "type": "string",
+          "description": "Chave PIX do motorista ou recebedor.",
+          "maxLength": 140
+        },
+        "bancoNome": {
+          "type": "string",
+          "description": "Nome do banco da conta PIX.",
+          "maxLength": 80
+        },
+        "pixTitular": {
+          "type": "string",
+          "description": "Nome do titular da chave PIX.",
+          "maxLength": 140
+        },
+        "cep": {
+          "type": "string",
+          "description": "CEP residencial do motorista.",
+          "maxLength": 16
+        },
+        "endereco": {
+          "type": "string",
+          "description": "Logradouro, número e bairro do motorista.",
+          "maxLength": 220
+        },
+        "cidadeUf": {
+          "type": "string",
+          "description": "Cidade e UF do motorista.",
+          "maxLength": 80
+        },
+        "contatoEmergenciaNome": {
+          "type": "string",
+          "description": "Nome do contato de emergência.",
+          "maxLength": 120
+        },
+        "contatoEmergenciaTelefone": {
+          "type": "string",
+          "description": "Telefone do contato de emergência.",
+          "maxLength": 40
+        },
+        "motivoDeclinio": {
+          "type": "string",
+          "description": "Motivo registrado quando a situação cadastral é declínio.",
+          "maxLength": 300
         },
         "statusAtualizadoEm": {
           "type": "string",
@@ -201,7 +256,7 @@
         "situacaoCadastral": {
           "type": "string",
           "description": "Situação cadastral do veículo.",
-          "enum": ["aprovado", "pendente", "documentacao_vencida", "em_analise"],
+          "enum": ["aprovado", "declinio", "pendente", "documentacao_vencida", "em_analise"],
           "maxLength": 32
         },
         "camposPendentes": {
@@ -490,6 +545,22 @@
           "enum": ["agendado", "em_transito", "entregue", "faturado", "cancelado"],
           "maxLength": 24
         },
+        "tabelaOperacao": {
+          "type": "string",
+          "description": "Tabela tarifária utilizada no cálculo automático.",
+          "enum": ["padrao", "first_mile_gru"],
+          "maxLength": 32
+        },
+        "kmRodado": {
+          "type": "number",
+          "description": "Quilometragem rodada para cálculo da faixa."
+        },
+        "tipoVeiculo": {
+          "type": "string",
+          "description": "Categoria do veículo usada na precificação.",
+          "enum": ["", "Van", "HR", "VUC", "Médio"],
+          "maxLength": 20
+        },
         "observacoes": {
           "type": "string",
           "description": "Observações da viagem.",
@@ -564,6 +635,30 @@
           "enum": ["trabalhado", "folga", "falta", "feriado"],
           "maxLength": 24
         },
+        "tabelaOperacao": {
+          "type": "string",
+          "description": "Tabela de operação aplicada (padrao ou first_mile_gru).",
+          "enum": ["padrao", "first_mile_gru"],
+          "maxLength": 32
+        },
+        "kmRodado": {
+          "type": "number",
+          "description": "Quilometragem final rodada no dia."
+        },
+        "tipoVeiculo": {
+          "type": "string",
+          "description": "Tipo do veículo considerado na diária (Van, HR, VUC, Médio).",
+          "enum": ["", "Van", "HR", "VUC", "Médio"],
+          "maxLength": 20
+        },
+        "valorCliente": {
+          "type": "number",
+          "description": "Valor pago pelo cliente à El Nathan em BRL."
+        },
+        "lucroEmpresa": {
+          "type": "number",
+          "description": "Lucro líquido da El Nathan (valorCliente - valorDiaria) em BRL."
+        },
         "observacoes": {
           "type": "string",
           "description": "Observações sobre a rota ou dia trabalhado.",
@@ -579,6 +674,320 @@
         }
       },
       "required": ["ownerUid", "motoristaId", "proprietarioId", "veiculoId", "placa", "data", "rota", "turno", "valorDiaria", "status", "createdAt", "updatedAt"]
+    },
+    "TarifaTabela": {
+      "title": "TarifaTabela",
+      "description": "Faixa de preço configurável (valor pago pelo cliente vs repasse ao motorista) por KM e tipo de veículo.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "UID do usuário autenticado responsável pela tabela.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tabelaOperacao": {
+          "type": "string",
+          "description": "Identificador da tabela operacional.",
+          "enum": ["padrao", "first_mile_gru"],
+          "maxLength": 32
+        },
+        "faixaMin": {
+          "type": "number",
+          "description": "KM mínimo da faixa."
+        },
+        "faixaMax": {
+          "type": "number",
+          "description": "KM máximo da faixa."
+        },
+        "vanCliente": { "type": "number" },
+        "hrCliente": { "type": "number" },
+        "vucCliente": { "type": "number" },
+        "medioCliente": { "type": "number" },
+        "vanRepasse": { "type": "number" },
+        "hrRepasse": { "type": "number" },
+        "vucRepasse": { "type": "number" },
+        "medioRepasse": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "tabelaOperacao", "faixaMin", "faixaMax",
+        "vanCliente", "hrCliente", "vucCliente", "medioCliente",
+        "vanRepasse", "hrRepasse", "vucRepasse", "medioRepasse",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "MotoristaAcesso": {
+      "title": "MotoristaAcesso",
+      "description": "Configuração de login e acesso do motorista ao Portal do Motorista.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "UID do administrador responsável pela transportadora.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "motoristaId": {
+          "type": "string",
+          "description": "ID do motorista vinculado.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "driverUid": {
+          "type": "string",
+          "description": "UID do usuário Firebase Auth do motorista.",
+          "maxLength": 128
+        },
+        "motoristaNome": {
+          "type": "string",
+          "description": "Nome do motorista exibido no portal.",
+          "maxLength": 200
+        },
+        "portalLogin": {
+          "type": "string",
+          "description": "Login amigável (CPF ou usuário) do motorista.",
+          "maxLength": 120
+        },
+        "authEmail": {
+          "type": "string",
+          "description": "E-mail técnico normalizado usado no Firebase Auth.",
+          "maxLength": 160
+        },
+        "ativo": {
+          "type": "boolean",
+          "description": "Indica se o acesso do motorista ao portal está ativo."
+        },
+        "telefoneContato": {
+          "type": "string",
+          "description": "Telefone/WhatsApp formatado do motorista para login e recuperação.",
+          "maxLength": 40
+        },
+        "recoveryEmail": {
+          "type": "string",
+          "description": "E-mail real opcional para recuperação automática de senha.",
+          "maxLength": 160
+        },
+        "inviteHash": {
+          "type": "string",
+          "description": "Hash SHA-256 opcional do convite usado no autocadastro.",
+          "maxLength": 128
+        },
+        "selfRegistered": {
+          "type": "boolean",
+          "description": "Indica se a conta foi ativada pelo próprio motorista no primeiro acesso."
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "motoristaId", "driverUid", "motoristaNome",
+        "portalLogin", "authEmail", "ativo", "createdAt", "updatedAt"
+      ]
+    },
+    "MotoristaConvite": {
+      "title": "MotoristaConvite",
+      "description": "Índice protegido por hash (CPF+Telefone) para validar primeiro acesso e recuperação do motorista sem expor PII.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "motoristaId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "motoristaNome": { "type": "string", "maxLength": 200 },
+        "telefoneDigits": { "type": "string", "maxLength": 20 },
+        "telefoneMascarado": { "type": "string", "maxLength": 32 },
+        "ativo": { "type": "boolean" },
+        "claimed": { "type": "boolean" },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "motoristaId", "motoristaNome", "telefoneDigits",
+        "telefoneMascarado", "ativo", "claimed", "claimedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "MotoristaLoginRota": {
+      "title": "MotoristaLoginRota",
+      "description": "Mapeamento por hash de telefone para resolver o e-mail técnico ativo do motorista no Firebase Auth.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "motoristaId": { "type": "string", "maxLength": 128 },
+        "driverUid": { "type": "string", "maxLength": 128 },
+        "authEmail": { "type": "string", "maxLength": 160 },
+        "hasRealEmail": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "motoristaId", "driverUid", "authEmail", "hasRealEmail", "createdAt", "updatedAt"
+      ]
+    },
+    "MotoristaSolicitacao": {
+      "title": "MotoristaSolicitacao",
+      "description": "Solicitação de autocadastro enviada por um motorista ainda não cadastrado na transportadora.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nomeCompleto": { "type": "string", "maxLength": 200 },
+        "cpf": { "type": "string", "maxLength": 20 },
+        "telefone": { "type": "string", "maxLength": 40 },
+        "telefoneDigits": { "type": "string", "maxLength": 20 },
+        "placa": { "type": "string", "maxLength": 16 },
+        "tipoVeiculo": { "type": "string", "enum": ["", "Van", "HR", "VUC", "Médio"], "maxLength": 20 },
+        "cnh": { "type": "string", "maxLength": 30 },
+        "chavePix": { "type": "string", "maxLength": 140 },
+        "bancoNome": { "type": "string", "maxLength": 80 },
+        "pixTitular": { "type": "string", "maxLength": 140 },
+        "cep": { "type": "string", "maxLength": 16 },
+        "endereco": { "type": "string", "maxLength": 220 },
+        "cidadeUf": { "type": "string", "maxLength": 80 },
+        "contatoEmergenciaNome": { "type": "string", "maxLength": 120 },
+        "contatoEmergenciaTelefone": { "type": "string", "maxLength": 40 },
+        "cnhArquivoUrl": { "type": "string", "maxLength": 1200 },
+        "cnhStoragePath": { "type": "string", "maxLength": 300 },
+        "crlvArquivoUrl": { "type": "string", "maxLength": 1200 },
+        "crlvStoragePath": { "type": "string", "maxLength": 300 },
+        "recoveryEmail": { "type": "string", "maxLength": 160 },
+        "authEmail": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["pendente", "aprovado", "recusado"], "maxLength": 24 },
+        "motoristaId": { "type": "string", "maxLength": 128 },
+        "observacoes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "driverUid", "nomeCompleto", "cpf", "telefone", "telefoneDigits",
+        "placa", "tipoVeiculo", "recoveryEmail", "authEmail", "status", "motoristaId",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "MotoristaRecuperacao": {
+      "title": "MotoristaRecuperacao",
+      "description": "Pedido de recuperação de senha iniciado pelo motorista para envio ao celular cadastrado.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "motoristaId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "motoristaNome": { "type": "string", "maxLength": 200 },
+        "telefone": { "type": "string", "maxLength": 40 },
+        "telefoneDigits": { "type": "string", "maxLength": 20 },
+        "phoneHash": { "type": "string", "maxLength": 128 },
+        "inviteHash": { "type": "string", "maxLength": 128 },
+        "hasRealEmail": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pendente", "atendida", "cancelada"], "maxLength": 24 },
+        "canal": { "type": "string", "enum": ["whatsapp", "email", "sms"], "maxLength": 24 },
+        "observacoes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "motoristaId", "motoristaNome", "telefone", "telefoneDigits",
+        "phoneHash", "inviteHash", "hasRealEmail", "status", "canal", "createdAt", "updatedAt"
+      ]
+    },
+    "PortalConfig": {
+      "title": "PortalConfig",
+      "description": "Metadados públicos mínimos do Portal do Motorista (UID operacional para direcionar novas solicitações).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "empresaNome": { "type": "string", "maxLength": 120 },
+        "whatsappCentral": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "empresaNome", "whatsappCentral", "updatedAt"]
+    },
+    "MotoristaExtrato": {
+      "title": "MotoristaExtrato",
+      "description": "Extrato sanitizado visível ao motorista contendo apenas dados da rota e valor de repasse (sem valores do cliente ou lucro da empresa).",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "driverUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "motoristaId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "origemTipo": {
+          "type": "string",
+          "enum": ["diaria", "frete"],
+          "maxLength": 16
+        },
+        "origemId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "data": { "type": "string", "maxLength": 20 },
+        "rota": { "type": "string", "maxLength": 180 },
+        "placa": { "type": "string", "maxLength": 16 },
+        "kmRodado": { "type": "number" },
+        "tipoVeiculo": {
+          "type": "string",
+          "enum": ["", "Van", "HR", "VUC", "Médio"],
+          "maxLength": 20
+        },
+        "turno": {
+          "type": "string",
+          "enum": ["", "dia_completo", "meia_diaria", "extra"],
+          "maxLength": 24
+        },
+        "status": { "type": "string", "maxLength": 32 },
+        "valorRepasse": { "type": "number" },
+        "observacoes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "driverUid", "motoristaId", "origemTipo", "origemId",
+        "data", "rota", "placa", "kmRodado", "tipoVeiculo", "turno",
+        "status", "valorRepasse", "createdAt", "updatedAt"
+      ]
+    },
+    "MotoristaFinanca": {
+      "title": "MotoristaFinanca",
+      "description": "Controle financeiro pessoal do motorista (despesas e entradas extras privadas do motorista).",
+      "type": "object",
+      "properties": {
+        "driverUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "motoristaId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "descricao": { "type": "string", "maxLength": 200 },
+        "tipo": {
+          "type": "string",
+          "enum": ["despesa", "entrada_extra"],
+          "maxLength": 20
+        },
+        "categoria": { "type": "string", "maxLength": 60 },
+        "valor": { "type": "number" },
+        "data": { "type": "string", "maxLength": 20 },
+        "pago": { "type": "boolean" },
+        "observacoes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "driverUid", "motoristaId", "descricao", "tipo", "categoria",
+        "valor", "data", "pago", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -613,6 +1022,42 @@
     "/dias_trabalhados/{registroId}": {
       "schema": { "$ref": "#/entities/DiaTrabalhado" },
       "description": "Coleção de dias trabalhados e rotas diárias dos motoristas."
+    },
+    "/tarifas_tabela/{tarifaId}": {
+      "schema": { "$ref": "#/entities/TarifaTabela" },
+      "description": "Coleção de faixas de preços e repasses por KM e tipo de veículo."
+    },
+    "/motorista_acessos/{motoristaId}": {
+      "schema": { "$ref": "#/entities/MotoristaAcesso" },
+      "description": "Credenciais e vínculo de autenticação de cada motorista para o Portal do Motorista."
+    },
+    "/motorista_convites/{inviteHash}": {
+      "schema": { "$ref": "#/entities/MotoristaConvite" },
+      "description": "Tokens protegidos por hash (CPF + Telefone) para validar primeiro acesso e recuperação."
+    },
+    "/motorista_rotas_login/{phoneHash}": {
+      "schema": { "$ref": "#/entities/MotoristaLoginRota" },
+      "description": "Mapeamento por hash de telefone para login rápido com celular e senha."
+    },
+    "/motorista_solicitacoes/{solId}": {
+      "schema": { "$ref": "#/entities/MotoristaSolicitacao" },
+      "description": "Solicitações de novo cadastro enviadas por motoristas aguardando aprovação."
+    },
+    "/motorista_recuperacoes/{recId}": {
+      "schema": { "$ref": "#/entities/MotoristaRecuperacao" },
+      "description": "Pedidos de recuperação de senha para envio no celular cadastrado."
+    },
+    "/portal_config/{configId}": {
+      "schema": { "$ref": "#/entities/PortalConfig" },
+      "description": "Configuração operacional pública mínima do portal."
+    },
+    "/motorista_extratos/{extratoId}": {
+      "schema": { "$ref": "#/entities/MotoristaExtrato" },
+      "description": "Extrato sanitizado apenas com valores de repasse para leitura exclusiva de cada motorista."
+    },
+    "/motorista_financas/{finId}": {
+      "schema": { "$ref": "#/entities/MotoristaFinanca" },
+      "description": "Lançamentos financeiros pessoais privados de cada motorista."
     }
   }
 }

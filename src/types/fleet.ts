@@ -1,5 +1,6 @@
 export type SituacaoCadastral =
   | 'aprovado'
+  | 'declinio'
   | 'pendente'
   | 'documentacao_vencida'
   | 'em_analise';
@@ -45,12 +46,23 @@ export interface Motorista {
   validadeCnh: string;
   telefone: string;
   placa?: string;
+  tipoVeiculo?: TipoVeiculo;
   proprietarioId: string;
   situacaoCadastral: SituacaoCadastral;
   camposPendentes: string[];
   observacoes?: string;
   rotaPadrao?: string;
+  kmPadrao?: number;
   valorDiariaPadrao?: number;
+  chavePix?: string;
+  bancoNome?: string;
+  pixTitular?: string;
+  cep?: string;
+  endereco?: string;
+  cidadeUf?: string;
+  contatoEmergenciaNome?: string;
+  contatoEmergenciaTelefone?: string;
+  motivoDeclinio?: string;
   statusAtualizadoEm?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -171,6 +183,8 @@ export interface CategoriaFinanceira {
   updatedAt?: unknown;
 }
 
+export type TabelaOperacao = 'padrao' | 'first_mile_gru';
+
 export type StatusFrete =
   | 'agendado'
   | 'em_transito'
@@ -191,6 +205,9 @@ export interface Frete {
   motoristaId: string;
   veiculoId: string;
   status: StatusFrete;
+  tabelaOperacao?: TabelaOperacao;
+  kmRodado?: number;
+  tipoVeiculo?: TipoVeiculo;
   observacoes?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -212,6 +229,169 @@ export interface DiaTrabalhado {
   turno: TurnoTrabalho;
   valorDiaria: number;
   status: StatusDiaTrabalhado;
+  tabelaOperacao?: TabelaOperacao;
+  kmRodado?: number;
+  tipoVeiculo?: TipoVeiculo;
+  valorCliente?: number;
+  lucroEmpresa?: number;
+  observacoes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TarifaTabela {
+  id: string;
+  ownerUid: string;
+  tabelaOperacao: TabelaOperacao;
+  faixaMin: number;
+  faixaMax: number;
+  vanCliente: number;
+  hrCliente: number;
+  vucCliente: number;
+  medioCliente: number;
+  vanRepasse: number;
+  hrRepasse: number;
+  vucRepasse: number;
+  medioRepasse: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MotoristaAcesso {
+  id: string;
+  ownerUid: string;
+  motoristaId: string;
+  driverUid: string;
+  motoristaNome: string;
+  portalLogin: string;
+  authEmail: string;
+  ativo: boolean;
+  telefoneContato?: string;
+  recoveryEmail?: string;
+  inviteHash?: string;
+  selfRegistered?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MotoristaConvite {
+  id: string;
+  ownerUid: string;
+  motoristaId: string;
+  motoristaNome: string;
+  telefoneDigits: string;
+  telefoneMascarado: string;
+  ativo: boolean;
+  claimed: boolean;
+  claimedByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MotoristaLoginRota {
+  id: string;
+  ownerUid: string;
+  motoristaId: string;
+  driverUid: string;
+  authEmail: string;
+  hasRealEmail: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type StatusSolicitacaoMotorista = 'pendente' | 'aprovado' | 'recusado';
+
+export interface MotoristaSolicitacao {
+  id: string;
+  ownerUid: string;
+  driverUid: string;
+  nomeCompleto: string;
+  cpf: string;
+  telefone: string;
+  telefoneDigits: string;
+  placa: string;
+  tipoVeiculo: TipoVeiculo;
+  cnh?: string;
+  chavePix?: string;
+  bancoNome?: string;
+  pixTitular?: string;
+  cep?: string;
+  endereco?: string;
+  cidadeUf?: string;
+  contatoEmergenciaNome?: string;
+  contatoEmergenciaTelefone?: string;
+  cnhArquivoUrl?: string;
+  cnhStoragePath?: string;
+  crlvArquivoUrl?: string;
+  crlvStoragePath?: string;
+  recoveryEmail: string;
+  authEmail: string;
+  status: StatusSolicitacaoMotorista;
+  motoristaId: string;
+  observacoes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type StatusRecuperacaoMotorista = 'pendente' | 'atendida' | 'cancelada';
+
+export interface MotoristaRecuperacao {
+  id: string;
+  ownerUid: string;
+  motoristaId: string;
+  motoristaNome: string;
+  telefone: string;
+  telefoneDigits: string;
+  phoneHash: string;
+  inviteHash: string;
+  hasRealEmail: boolean;
+  status: StatusRecuperacaoMotorista;
+  canal: 'whatsapp' | 'email' | 'sms';
+  observacoes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PortalConfig {
+  id: string;
+  ownerUid: string;
+  empresaNome: string;
+  whatsappCentral: string;
+  updatedAt?: unknown;
+}
+
+export interface MotoristaExtrato {
+  id: string;
+  ownerUid: string;
+  driverUid: string;
+  motoristaId: string;
+  origemTipo: 'diaria' | 'frete';
+  origemId: string;
+  data: string;
+  rota: string;
+  placa: string;
+  kmRodado: number;
+  tipoVeiculo: TipoVeiculo;
+  turno: '' | TurnoTrabalho;
+  status: string;
+  valorRepasse: number;
+  observacoes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type TipoFinancaMotorista = 'despesa' | 'entrada_extra';
+
+export interface MotoristaFinanca {
+  id: string;
+  driverUid: string;
+  motoristaId: string;
+  descricao: string;
+  tipo: TipoFinancaMotorista;
+  categoria: string;
+  valor: number;
+  data: string;
+  pago: boolean;
   observacoes?: string;
   createdAt?: unknown;
   updatedAt?: unknown;

@@ -101,6 +101,7 @@ export function DocumentUploadModal({
   const [motValidade, setMotValidade] = useState('');
   const [motTelefone, setMotTelefone] = useState('');
   const [motPlaca, setMotPlaca] = useState('');
+  const [motTipoVeiculo, setMotTipoVeiculo] = useState<TipoVeiculo>('');
 
   // Proprietario review fields
   const [includeProprietario, setIncludeProprietario] = useState(false);
@@ -211,6 +212,11 @@ export function DocumentUploadModal({
       setMotValidade(ext.motorista?.validadeCnh || '');
       setMotTelefone(ext.motorista?.telefone || '');
       setMotPlaca((ext.veiculo?.placa || '').toUpperCase());
+      setMotTipoVeiculo(
+        ['Van', 'HR', 'VUC', 'Médio'].includes(ext.veiculo?.tipoVeiculo)
+          ? ext.veiculo.tipoVeiculo
+          : ''
+      );
 
       if (hasMot) {
         const cpfNorm = normalizeDigits(ext.motorista?.cpf || '');
@@ -350,6 +356,7 @@ export function DocumentUploadModal({
             validadeCnh: motValidade,
             telefone: motTelefone,
             placa: motPlaca,
+            tipoVeiculo: motTipoVeiculo,
             proprietarioId: resolvedProprietarioId,
             situacaoCadastral: motSituacao,
             observacoes: '',
@@ -362,6 +369,7 @@ export function DocumentUploadModal({
             resolvedMotoristaName = motNome.trim() || existingMot.nomeCompleto;
             const nextPropId = resolvedProprietarioId || existingMot.proprietarioId;
             const nextValidade = motValidade.trim() || existingMot.validadeCnh;
+            const nextTipoVeiculo: TipoVeiculo = motTipoVeiculo || existingMot.tipoVeiculo || '';
             const merged = {
               nomeCompleto: motNome.trim() || existingMot.nomeCompleto,
               cpf: motCpf.trim() || existingMot.cpf,
@@ -370,6 +378,7 @@ export function DocumentUploadModal({
               validadeCnh: nextValidade,
               telefone: motTelefone.trim() || existingMot.telefone,
               placa: motPlaca.trim().toUpperCase() || existingMot.placa || '',
+              tipoVeiculo: nextTipoVeiculo,
               proprietarioId: nextPropId,
             };
             await updateMotorista(existingMot.id, existingMot, {
@@ -839,6 +848,22 @@ export function DocumentUploadModal({
                     </div>
                     <div>
                       <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                        Tipo de Veículo
+                      </label>
+                      <select
+                        value={motTipoVeiculo}
+                        onChange={(e) => setMotTipoVeiculo(e.target.value as TipoVeiculo)}
+                        className={fieldInputCls}
+                      >
+                        <option value="">Sem categoria</option>
+                        <option value="Van">Van</option>
+                        <option value="HR">HR</option>
+                        <option value="VUC">VUC</option>
+                        <option value="Médio">Médio</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400">
                         CPF
                       </label>
                       <input
@@ -862,29 +887,6 @@ export function DocumentUploadModal({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                        Categoria
-                      </label>
-                      <input
-                        type="text"
-                        value={motCategoria}
-                        onChange={(e) => setMotCategoria(e.target.value)}
-                        placeholder="B, C, D, E..."
-                        className={`${fieldInputCls} font-mono uppercase`}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                        Validade da CNH
-                      </label>
-                      <input
-                        type="date"
-                        value={motValidade}
-                        onChange={(e) => setMotValidade(e.target.value)}
-                        className={`${fieldInputCls} font-mono`}
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
                       <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400">
                         Telefone
                       </label>

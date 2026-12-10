@@ -15,6 +15,13 @@ export function SituacaoIndicator({ situacao }: SituacaoIndicatorProps) {
           <span>{SITUACAO_LABELS.aprovado}</span>
         </span>
       );
+    case 'declinio':
+      return (
+        <span className="inline-flex w-fit items-center gap-1.5 rounded-md border border-red-500/30 bg-red-500/12 px-2 py-0.5 text-xs font-semibold text-red-700 dark:text-red-300 whitespace-nowrap">
+          <XCircle className="h-3.5 w-3.5 text-red-600 dark:text-red-400 shrink-0" />
+          <span>{SITUACAO_LABELS.declinio}</span>
+        </span>
+      );
     case 'em_analise':
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-white whitespace-nowrap">

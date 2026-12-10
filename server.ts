@@ -3,6 +3,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+  handleDriverRecoveryDispatchRequest,
   handleExtractDocumentRequest,
   handleLoginRequest,
   verifySessionToken,
@@ -13,6 +14,13 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', true);
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    next();
+  });
   app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -21,7 +29,15 @@ async function startServer() {
 
   app.post('/api/auth/login', (req, res) => {
     const { password } = (req.body || {}) as { password?: string };
-    const result = handleLoginRequest(password);
+    const forwarded = req.headers['x-forwarded-for'];
+    const clientIp =
+      (typeof forwarded === 'string' ? forwarded.split(',')[0]?.trim() : '') ||
+      req.ip ||
+      'unknown';
+    const result = handleLoginRequest(password, clientIp);
+    if (result.retryAfterSeconds) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
+    }
     res.status(result.status).json(result.body);
   });
 
@@ -45,6 +61,20 @@ async function startServer() {
         mimeType?: string;
         fileName?: string;
         hintTipoDocumento?: string;
+      },
+    });
+    res.status(result.status).json(result.body);
+  });
+
+  app.post('/api/driver-portal/send-recovery', async (req, res) => {
+    const sessionHeader = req.headers['x-session-token'];
+    const result = await handleDriverRecoveryDispatchRequest({
+      sessionToken: typeof sessionHeader === 'string' ? sessionHeader : undefined,
+      authHeader: req.headers.authorization,
+      body: (req.body || {}) as {
+        telefoneDigits?: string;
+        motoristaNome?: string;
+        mensagem?: string;
       },
     });
     res.status(result.status).json(result.body);

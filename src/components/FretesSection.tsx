@@ -1,5 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertCircle,
+  Calculator,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
@@ -7,8 +9,12 @@ import {
   Pencil,
   Plus,
   Receipt,
+  RotateCcw,
   Route,
+  TableProperties,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   Users,
   Wallet,
   X,
@@ -22,6 +28,9 @@ import type {
   StatusDiaTrabalhado,
   StatusFinanceiro,
   StatusFrete,
+  TabelaOperacao,
+  TarifaTabela,
+  TipoVeiculo,
   TurnoTrabalho,
   Veiculo,
 } from '../types/fleet';
@@ -40,9 +49,19 @@ import {
   createLancamentoFinanceiro,
   deleteDiaTrabalhado,
   deleteFrete,
+  deleteTarifaTabela,
+  saveTarifaTabela,
   updateDiaTrabalhado,
   updateFrete,
 } from '../lib/fleetService';
+import {
+  calculateRoutePricing,
+  extractVehiclePrices,
+  mergeTariffRows,
+  TABELA_OPERACAO_LABELS,
+  type TariffBracketRow,
+  VEHICLE_PRICING_TYPES,
+} from '../lib/pricingTables';
 import { EditableCell } from './EditableCell';
 import { ScrollableTableCard } from './ScrollableTableCard';
 
@@ -54,6 +73,7 @@ interface FretesSectionProps {
   motoristas: Motorista[];
   veiculos: Veiculo[];
   categoriasFinanceiras?: CategoriaFinanceira[];
+  tarifasTabela?: TarifaTabela[];
   searchQuery: string;
   onNewFrete: () => void;
   onToast: (type: 'success' | 'error', text: string) => void;
@@ -126,6 +146,14 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+function getDiaLucro(d: DiaTrabalhado): number {
+  if (d.lucroEmpresa !== undefined) return d.lucroEmpresa;
+  if ((d.valorCliente || 0) > 0) {
+    return Math.round(((d.valorCliente || 0) - (d.valorDiaria || 0)) * 100) / 100;
+  }
+  return 0;
+}
+
 function getDayCellBadge(reg: DiaTrabalhado): {
   code: string;
   classes: string;
@@ -134,8 +162,7 @@ function getDayCellBadge(reg: DiaTrabalhado): {
   if (reg.status === 'falta') {
     return {
       code: 'X',
-      classes:
-        'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30',
+      classes: 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30',
       title: `Falta${reg.rota ? ` · ${reg.rota}` : ''}`,
     };
   }
@@ -150,31 +177,27 @@ function getDayCellBadge(reg: DiaTrabalhado): {
   if (reg.status === 'feriado') {
     return {
       code: 'H',
-      classes:
-        'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
+      classes: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
       title: `Feriado${reg.rota ? ` · ${reg.rota}` : ''}`,
     };
   }
   if (reg.turno === 'extra') {
     return {
       code: 'E',
-      classes:
-        'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30',
+      classes: 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30',
       title: `Diária Extra${reg.rota ? ` · ${reg.rota}` : ''}`,
     };
   }
   if (reg.turno === 'meia_diaria') {
     return {
       code: '½',
-      classes:
-        'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
+      classes: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
       title: `Meia Diária${reg.rota ? ` · ${reg.rota}` : ''}`,
     };
   }
   return {
     code: 'T',
-    classes:
-      'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+    classes: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
     title: `Trabalhado${reg.rota ? ` · ${reg.rota}` : ''}`,
   };
 }
@@ -187,11 +210,12 @@ export function FretesSection({
   motoristas,
   veiculos,
   categoriasFinanceiras = [],
+  tarifasTabela = [],
   searchQuery,
   onNewFrete,
   onToast,
 }: FretesSectionProps) {
-  const [subTab, setSubTab] = useState<'dias' | 'fretes'>('dias');
+  const [subTab, setSubTab] = useState<'dias' | 'fretes' | 'tarifas'>('dias');
   const [selectedMonth, setSelectedMonth] = useState(() => getTodayIso().slice(0, 7));
   const [motoristaFilter, setMotoristaFilter] = useState<string>('todos');
   const [diaStatusFilter, setDiaStatusFilter] = useState<'todos' | StatusDiaTrabalhado>('todos');
@@ -207,10 +231,15 @@ export function FretesSection({
   const [formPlaca, setFormPlaca] = useState('');
   const [formPropId, setFormPropId] = useState('');
   const [formVeiId, setFormVeiId] = useState('');
+  const [formTabela, setFormTabela] = useState<TabelaOperacao>('padrao');
+  const [formTipoVeiculo, setFormTipoVeiculo] = useState<TipoVeiculo>('');
+  const [formKm, setFormKm] = useState('');
+  const [formValorCliente, setFormValorCliente] = useState('');
   const [formTurno, setFormTurno] = useState<TurnoTrabalho>('dia_completo');
   const [formValorDiaria, setFormValorDiaria] = useState('');
   const [formStatus, setFormStatus] = useState<StatusDiaTrabalhado>('trabalhado');
   const [formObs, setFormObs] = useState('');
+  const [formAutoLaunchFinanceiro, setFormAutoLaunchFinanceiro] = useState(false);
   const [savingDia, setSavingDia] = useState(false);
   const [diaFormError, setDiaFormError] = useState('');
 
@@ -222,9 +251,28 @@ export function FretesSection({
   const [closeStatus, setCloseStatus] = useState<StatusFinanceiro>('pendente');
   const [closeDueDate, setCloseDueDate] = useState(getTodayIso());
   const [closeValorOverride, setCloseValorOverride] = useState('');
+  const [closeAlsoLaunchReceita, setCloseAlsoLaunchReceita] = useState(false);
   const [closeObs, setCloseObs] = useState('');
   const [closingBusy, setClosingBusy] = useState(false);
   const [closingError, setClosingError] = useState('');
+
+  // Tariff Table & Profit Simulator state
+  const [simTabela, setSimTabela] = useState<TabelaOperacao>('padrao');
+  const [simTipoVeiculo, setSimTipoVeiculo] = useState<Exclude<TipoVeiculo, ''>>('HR');
+  const [simKm, setSimKm] = useState('45');
+  const [editingTariffRow, setEditingTariffRow] = useState<TariffBracketRow | null>(null);
+  const [tariffDraft, setTariffDraft] = useState({
+    vanCliente: '0',
+    vanRepasse: '0',
+    hrCliente: '0',
+    hrRepasse: '0',
+    vucCliente: '0',
+    vucRepasse: '0',
+    medioCliente: '0',
+    medioRepasse: '0',
+  });
+  const [savingTariff, setSavingTariff] = useState(false);
+  const [tariffError, setTariffError] = useState('');
 
   const propMap = useMemo(() => new Map(proprietarios.map((p) => [p.id, p])), [proprietarios]);
   const motMap = useMemo(() => new Map(motoristas.map((m) => [m.id, m])), [motoristas]);
@@ -276,6 +324,7 @@ export function FretesSection({
         propName.includes(q) ||
         veiPlaca.includes(q) ||
         d.rota.toLowerCase().includes(q) ||
+        (d.tipoVeiculo || '').toLowerCase().includes(q) ||
         d.data.includes(q)
       );
     });
@@ -297,7 +346,6 @@ export function FretesSection({
     });
   }, [motoristas, motoristaFilter, searchQuery, propMap, motLinkedVehicleMap]);
 
-  // Index by `${motoristaId}|${dateStr}`
   const diaMatrixIndex = useMemo(() => {
     const map = new Map<string, DiaTrabalhado[]>();
     for (const d of diasNoMes) {
@@ -314,10 +362,14 @@ export function FretesSection({
     let extras = 0;
     let folgasFaltas = 0;
     let totalDiarias = 0;
+    let totalCliente = 0;
+    let totalLucroDias = 0;
     const activeDrivers = new Set<string>();
 
     for (const d of diasNoMes) {
       totalDiarias += d.valorDiaria || 0;
+      totalCliente += d.valorCliente || 0;
+      totalLucroDias += getDiaLucro(d);
       if (d.status === 'trabalhado') {
         trabalhados += 1;
         activeDrivers.add(d.motoristaId);
@@ -329,21 +381,31 @@ export function FretesSection({
 
     let fretesAtivos = 0;
     let fretesBruto = 0;
+    let fretesRepasse = 0;
     for (const f of fretes) {
       if (f.status === 'cancelado') continue;
       if (f.status === 'agendado' || f.status === 'em_transito') fretesAtivos += 1;
-      fretesBruto += f.valorFrete;
+      fretesBruto += f.valorFrete || 0;
+      fretesRepasse += f.valorRepasse || 0;
     }
+    const fretesLucro = Math.round((fretesBruto - fretesRepasse) * 100) / 100;
+    const margemDiasPercent =
+      totalCliente > 0 ? Math.round((totalLucroDias / totalCliente) * 1000) / 10 : 0;
 
     return {
       trabalhados,
       extras,
       folgasFaltas,
       activeDriversCount: activeDrivers.size,
-      totalDiarias,
+      totalDiarias: Math.round(totalDiarias * 100) / 100,
+      totalCliente: Math.round(totalCliente * 100) / 100,
+      totalLucroDias: Math.round(totalLucroDias * 100) / 100,
+      margemDiasPercent,
       fretesTotal: fretes.length,
       fretesAtivos,
-      fretesBruto,
+      fretesBruto: Math.round(fretesBruto * 100) / 100,
+      fretesRepasse: Math.round(fretesRepasse * 100) / 100,
+      fretesLucro,
     };
   }, [diasNoMes, fretes]);
 
@@ -373,6 +435,21 @@ export function FretesSection({
     }
     return Array.from(names);
   }, [categoriasFinanceiras]);
+
+  const simPricing = useMemo(() => {
+    const kmNum = Number(simKm.replace(',', '.')) || 0;
+    return calculateRoutePricing({
+      tabelaOperacao: simTabela,
+      kmRodado: kmNum,
+      tipoVeiculo: simTipoVeiculo,
+      customRows: tarifasTabela,
+    });
+  }, [simTabela, simKm, simTipoVeiculo, tarifasTabela]);
+
+  const currentTariffRows = useMemo(
+    () => mergeTariffRows(simTabela, tarifasTabela),
+    [simTabela, tarifasTabela]
+  );
 
   function getPeriodDiasForDriver(motId: string, period: 'mes' | 'quinzena1' | 'quinzena2') {
     return diasNoMes.filter((d) => {
@@ -404,6 +481,7 @@ export function FretesSection({
     setCloseCategoria('Pagamento Motorista');
     setCloseStatus('pendente');
     setCloseDueDate(getTodayIso());
+    setCloseAlsoLaunchReceita(false);
     setCloseObs('');
     syncClosingTotal(targetMotId, 'mes');
     setClosingModalOpen(true);
@@ -431,6 +509,8 @@ export function FretesSection({
           : '2ª Quinzena (16–31)';
     const periodDias = getPeriodDiasForDriver(closeMotId, closePeriod);
     const workedDays = periodDias.filter((d) => d.status === 'trabalhado').length;
+    const totalCliPeriod =
+      Math.round(periodDias.reduce((acc, d) => acc + (d.valorCliente || 0), 0) * 100) / 100;
     const linkedVei = motLinkedVehicleMap.get(closeMotId);
     const safePropId =
       driver.proprietarioId && propMap.has(driver.proprietarioId) ? driver.proprietarioId : '';
@@ -453,9 +533,28 @@ export function FretesSection({
           closeObs.trim() ||
           `Gerado automaticamente a partir de ${workedDays} dia(s) trabalhado(s) em ${getMonthLabel(selectedMonth)}.`,
       });
+
+      if (closeAlsoLaunchReceita && totalCliPeriod > 0) {
+        await createLancamentoFinanceiro(uid, {
+          descricao: `Faturamento Cliente · ${driver.nomeCompleto} (${periodLabel} - ${getMonthLabel(selectedMonth)})`,
+          tipo: 'receita',
+          categoria: 'Frete / Faturamento',
+          valor: totalCliPeriod,
+          dataVencimento: closeDueDate,
+          dataPagamento: closeStatus === 'pago' ? closeDueDate || getTodayIso() : '',
+          status: closeStatus,
+          proprietarioId: safePropId,
+          motoristaId: closeMotId,
+          veiculoId: safeVeiId,
+          observacoes: `Faturamento correspondente a ${workedDays} dia(s) trabalhado(s) · Lucro estimado: ${formatBrl(totalCliPeriod - numericVal)}.`,
+        });
+      }
+
       onToast(
         'success',
-        `Repasse de ${formatBrl(numericVal)} para ${driver.nomeCompleto} lançado no Financeiro.`
+        closeAlsoLaunchReceita && totalCliPeriod > 0
+          ? `Repasse de ${formatBrl(numericVal)} e Receita de ${formatBrl(totalCliPeriod)} lançados no Financeiro.`
+          : `Repasse de ${formatBrl(numericVal)} para ${driver.nomeCompleto} lançado no Financeiro.`
       );
       setClosingModalOpen(false);
     } catch (err) {
@@ -467,7 +566,10 @@ export function FretesSection({
     }
   }
 
-  function handleDownloadMonthlyPdf(driver?: Motorista | null, customPeriod?: 'mes' | 'quinzena1' | 'quinzena2') {
+  async function handleDownloadMonthlyPdf(
+    driver?: Motorista | null,
+    customPeriod?: 'mes' | 'quinzena1' | 'quinzena2'
+  ) {
     const period = customPeriod || 'mes';
     const periodLabel =
       period === 'mes'
@@ -480,20 +582,44 @@ export function FretesSection({
       ? getPeriodDiasForDriver(driver.id, period)
       : diasNoMes.filter((d) => motoristaFilter === 'todos' || d.motoristaId === motoristaFilter);
 
-    exportWorkdaysPdf({
-      monthLabel: getMonthLabel(selectedMonth),
-      yearMonth: selectedMonth,
-      periodLabel,
-      dias: sourceDias,
-      motorista: driver || (motoristaFilter !== 'todos' ? motMap.get(motoristaFilter) || null : null),
-      motoristas,
-      proprietarios,
-      veiculos,
-    });
-    onToast('success', 'Comprovante PDF gerado com sucesso.');
+    try {
+      await exportWorkdaysPdf({
+        monthLabel: getMonthLabel(selectedMonth),
+        yearMonth: selectedMonth,
+        periodLabel,
+        dias: sourceDias,
+        motorista:
+          driver || (motoristaFilter !== 'todos' ? motMap.get(motoristaFilter) || null : null),
+        motoristas,
+        proprietarios,
+        veiculos,
+      });
+      onToast('success', 'Comprovante PDF gerado com sucesso.');
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Erro ao gerar comprovante PDF.');
+    }
   }
 
-  function applyDriverDefaults(motId: string) {
+  function applyWorkdayAutoPricing(
+    nextTabela: TabelaOperacao,
+    nextKm: string,
+    nextTipo: TipoVeiculo
+  ) {
+    const kmNum = Number(nextKm.replace(',', '.')) || 0;
+    if (!nextTipo || kmNum <= 0) return;
+    const pricing = calculateRoutePricing({
+      tabelaOperacao: nextTabela,
+      kmRodado: kmNum,
+      tipoVeiculo: nextTipo,
+      customRows: tarifasTabela,
+    });
+    if (pricing.matched) {
+      setFormValorCliente(String(pricing.valorCliente));
+      setFormValorDiaria(String(pricing.valorRepasse));
+    }
+  }
+
+  function applyDriverDefaults(motId: string, currentKm?: string, currentTabela?: TabelaOperacao) {
     setFormMotId(motId);
     const mot = motMap.get(motId);
     if (!mot) return;
@@ -503,7 +629,22 @@ export function FretesSection({
     setFormVeiId(linkedVei ? linkedVei.id : '');
     setFormPlaca((mot.placa || linkedVei?.placa || '').toUpperCase());
     setFormRota(mot.rotaPadrao || '');
-    setFormValorDiaria(mot.valorDiariaPadrao ? String(mot.valorDiariaPadrao) : '');
+    const detectedTipo: TipoVeiculo = linkedVei?.tipoVeiculo || mot.tipoVeiculo || '';
+    setFormTipoVeiculo(detectedTipo);
+
+    const driverDefaultKm = mot.kmPadrao && mot.kmPadrao > 0 ? String(mot.kmPadrao) : '';
+    const effectiveKmStr = currentKm !== undefined ? currentKm : driverDefaultKm || formKm;
+    if (currentKm === undefined && driverDefaultKm) {
+      setFormKm(driverDefaultKm);
+    }
+
+    const kmNum = Number(effectiveKmStr.replace(',', '.')) || 0;
+    if (detectedTipo && kmNum > 0) {
+      applyWorkdayAutoPricing(currentTabela ?? formTabela, String(kmNum), detectedTipo);
+    } else {
+      setFormValorCliente('');
+      setFormValorDiaria(mot.valorDiariaPadrao ? String(mot.valorDiariaPadrao) : '');
+    }
   }
 
   function openNewWorkdayModal(prefillMotId?: string, prefillDate?: string) {
@@ -511,16 +652,21 @@ export function FretesSection({
     setDiaFormError('');
     setFormRota('');
     setFormValorDiaria('');
+    setFormValorCliente('');
+    setFormKm('');
+    setFormTabela('padrao');
+    setFormAutoLaunchFinanceiro(false);
     const defaultMotId =
       prefillMotId ||
       (motoristaFilter !== 'todos' ? motoristaFilter : motoristas[0]?.id || '');
     if (defaultMotId) {
-      applyDriverDefaults(defaultMotId);
+      applyDriverDefaults(defaultMotId, undefined, 'padrao');
     } else {
       setFormMotId('');
       setFormPropId('');
       setFormVeiId('');
       setFormPlaca('');
+      setFormTipoVeiculo('');
     }
     const today = getTodayIso();
     const initialDate =
@@ -543,10 +689,20 @@ export function FretesSection({
     setFormPlaca(reg.placa);
     setFormPropId(reg.proprietarioId && propMap.has(reg.proprietarioId) ? reg.proprietarioId : '');
     setFormVeiId(reg.veiculoId && veiMap.has(reg.veiculoId) ? reg.veiculoId : '');
+    setFormTabela(reg.tabelaOperacao || 'padrao');
+    setFormTipoVeiculo(
+      reg.tipoVeiculo ||
+        (reg.veiculoId ? veiMap.get(reg.veiculoId)?.tipoVeiculo || '' : '') ||
+        motMap.get(reg.motoristaId)?.tipoVeiculo ||
+        ''
+    );
+    setFormKm(reg.kmRodado ? String(reg.kmRodado) : '');
+    setFormValorCliente(reg.valorCliente ? String(reg.valorCliente) : '');
     setFormTurno(reg.turno);
     setFormValorDiaria(reg.valorDiaria ? String(reg.valorDiaria) : '');
     setFormStatus(reg.status);
     setFormObs(reg.observacoes ?? '');
+    setFormAutoLaunchFinanceiro(false);
     setWorkdayModalOpen(true);
   }
 
@@ -568,6 +724,16 @@ export function FretesSection({
     setFormDates(picked);
   }
 
+  const workdayLivePricing = useMemo(() => {
+    const kmNum = Number(formKm.replace(',', '.')) || 0;
+    return calculateRoutePricing({
+      tabelaOperacao: formTabela,
+      kmRodado: kmNum,
+      tipoVeiculo: formTipoVeiculo,
+      customRows: tarifasTabela,
+    });
+  }, [formTabela, formKm, formTipoVeiculo, tarifasTabela]);
+
   async function handleSaveWorkday(e: FormEvent) {
     e.preventDefault();
     setDiaFormError('');
@@ -578,6 +744,13 @@ export function FretesSection({
     }
 
     const numericValor = Number(formValorDiaria.replace(',', '.')) || 0;
+    const numericCliente = Number(formValorCliente.replace(',', '.')) || 0;
+    const numericKm = Number(formKm.replace(',', '.')) || 0;
+    const hasClienteOrPricing = numericCliente > 0 || workdayLivePricing.matched;
+    const computedLucro = hasClienteOrPricing
+      ? Math.round((numericCliente - numericValor) * 100) / 100
+      : undefined;
+
     const safePropId = formPropId && propMap.has(formPropId) ? formPropId : '';
     const safeVeiId = formVeiId && veiMap.has(formVeiId) ? formVeiId : '';
     const resolvedPlaca =
@@ -604,6 +777,11 @@ export function FretesSection({
           turno: formTurno,
           valorDiaria: numericValor,
           status: formStatus,
+          tabelaOperacao: formTabela,
+          kmRodado: numericKm,
+          tipoVeiculo: formTipoVeiculo,
+          valorCliente: numericCliente,
+          ...(computedLucro !== undefined ? { lucroEmpresa: computedLucro } : { lucroEmpresa: 0 }),
           observacoes: formObs,
         });
         onToast('success', 'Dia trabalhado atualizado com sucesso.');
@@ -624,16 +802,43 @@ export function FretesSection({
             turno: formTurno,
             valorDiaria: numericValor,
             status: formStatus,
+            tabelaOperacao: formTabela,
+            ...(numericKm > 0 ? { kmRodado: numericKm } : {}),
+            ...(formTipoVeiculo ? { tipoVeiculo: formTipoVeiculo } : {}),
+            ...(numericCliente > 0 ? { valorCliente: numericCliente } : {}),
+            ...(computedLucro !== undefined ? { lucroEmpresa: computedLucro } : {}),
             observacoes: formObs,
           });
         }
+
         const motName = motMap.get(formMotId)?.nomeCompleto || 'Motorista';
-        onToast(
-          'success',
-          `${formDates.length} ${
-            formDates.length === 1 ? 'dia registrado' : 'dias registrados'
-          } para ${motName}.`
-        );
+        const totalRepasseBatch = Math.round(numericValor * formDates.length * 100) / 100;
+        if (formAutoLaunchFinanceiro && totalRepasseBatch > 0 && formStatus === 'trabalhado') {
+          await createLancamentoFinanceiro(uid, {
+            descricao: `Repasse Automático · ${motName} (${formDates.length} dia${formDates.length > 1 ? 's' : ''})`,
+            tipo: 'repasse',
+            categoria: 'Pagamento Motorista',
+            valor: totalRepasseBatch,
+            dataVencimento: formDates[formDates.length - 1] || getTodayIso(),
+            dataPagamento: '',
+            status: 'pendente',
+            proprietarioId: safePropId,
+            motoristaId: formMotId,
+            veiculoId: safeVeiId,
+            observacoes: `${formTipoVeiculo ? `${formTipoVeiculo} · ` : ''}${numericKm > 0 ? `${numericKm} km · ` : ''}${formRota || 'Diárias'} · Valor cliente unit.: ${formatBrl(numericCliente)}.`,
+          });
+          onToast(
+            'success',
+            `${formDates.length} dia(s) registrado(s) e repasse de ${formatBrl(totalRepasseBatch)} lançado no Financeiro.`
+          );
+        } else {
+          onToast(
+            'success',
+            `${formDates.length} ${
+              formDates.length === 1 ? 'dia registrado' : 'dias registrados'
+            } para ${motName}.`
+          );
+        }
       }
       setWorkdayModalOpen(false);
     } catch (err) {
@@ -643,7 +848,53 @@ export function FretesSection({
     }
   }
 
-  // Modal calendar layout helpers
+  function openTariffEditor(row: TariffBracketRow) {
+    setTariffError('');
+    setEditingTariffRow(row);
+    setTariffDraft({
+      vanCliente: String(row.vanCliente),
+      vanRepasse: String(row.vanRepasse),
+      hrCliente: String(row.hrCliente),
+      hrRepasse: String(row.hrRepasse),
+      vucCliente: String(row.vucCliente),
+      vucRepasse: String(row.vucRepasse),
+      medioCliente: String(row.medioCliente),
+      medioRepasse: String(row.medioRepasse),
+    });
+  }
+
+  async function handleSaveTariffRow(e: FormEvent) {
+    e.preventDefault();
+    if (!editingTariffRow) return;
+    setTariffError('');
+    setSavingTariff(true);
+    try {
+      await saveTarifaTabela(
+        uid,
+        {
+          tabelaOperacao: editingTariffRow.tabelaOperacao,
+          faixaMin: editingTariffRow.faixaMin,
+          faixaMax: editingTariffRow.faixaMax,
+          vanCliente: Number(tariffDraft.vanCliente.replace(',', '.')) || 0,
+          vanRepasse: Number(tariffDraft.vanRepasse.replace(',', '.')) || 0,
+          hrCliente: Number(tariffDraft.hrCliente.replace(',', '.')) || 0,
+          hrRepasse: Number(tariffDraft.hrRepasse.replace(',', '.')) || 0,
+          vucCliente: Number(tariffDraft.vucCliente.replace(',', '.')) || 0,
+          vucRepasse: Number(tariffDraft.vucRepasse.replace(',', '.')) || 0,
+          medioCliente: Number(tariffDraft.medioCliente.replace(',', '.')) || 0,
+          medioRepasse: Number(tariffDraft.medioRepasse.replace(',', '.')) || 0,
+        },
+        editingTariffRow.customId
+      );
+      onToast('success', `Tarifa da faixa ${editingTariffRow.label} atualizada com sucesso.`);
+      setEditingTariffRow(null);
+    } catch (err) {
+      setTariffError(err instanceof Error ? err.message : 'Erro ao salvar tarifa.');
+    } finally {
+      setSavingTariff(false);
+    }
+  }
+
   const modalCalendarData = useMemo(() => {
     const [y, m] = selectedMonth.split('-').map(Number);
     const firstDow = y && m ? new Date(y, m - 1, 1).getDay() : 0;
@@ -660,7 +911,7 @@ export function FretesSection({
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Dias Trabalhados ({getMonthLabel(selectedMonth)})
             </p>
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
               <CalendarDays className="h-4 w-4" />
             </span>
           </div>
@@ -668,69 +919,88 @@ export function FretesSection({
             {monthSummary.trabalhados}
           </p>
           <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-            {monthSummary.extras} extra(s) · {monthSummary.folgasFaltas} folga/falta
+            {monthSummary.activeDriversCount} motorista(s) ativo(s) · {monthSummary.extras} extra(s)
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#0F1520] p-5">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Motoristas na Escala
+              Faturado Cliente (Mês)
             </p>
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
               <Users className="h-4 w-4" />
             </span>
           </div>
           <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 dark:text-white tabular-nums">
-            {monthSummary.activeDriversCount}
-            <span className="text-sm font-normal text-slate-400 dark:text-slate-500">
-              {' '}
-              / {motoristas.length}
-            </span>
+            {formatBrl(monthSummary.totalCliente)}
           </p>
-          <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
-            Com dias lançados no mês
+          <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+            {monthSummary.fretesTotal > 0
+              ? `+ ${formatBrl(monthSummary.fretesBruto)} em fretes`
+              : 'Total pago pelo embarcador'}
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#0F1520] p-5">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Total em Diárias (Mês)
+              Repasse Motoristas (Mês)
             </p>
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-500/10 text-slate-600 dark:text-slate-300">
               <Wallet className="h-4 w-4" />
             </span>
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+          <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 dark:text-white tabular-nums">
             {formatBrl(monthSummary.totalDiarias)}
           </p>
-          <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
-            Somatório das diárias registradas
+          <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+            {monthSummary.fretesRepasse > 0
+              ? `+ ${formatBrl(monthSummary.fretesRepasse)} repasse fretes`
+              : 'Soma de diárias/repasse'}
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#0F1520] p-5">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Fretes e Viagens
+              Lucro El Nathan (Mês)
             </p>
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-500/10 text-slate-600 dark:text-slate-300">
-              <Route className="h-4 w-4" />
+            <span
+              className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                monthSummary.totalLucroDias < 0
+                  ? 'bg-red-500/10 text-red-600 dark:text-red-400'
+                  : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {monthSummary.totalLucroDias < 0 ? (
+                <TrendingDown className="h-4 w-4" />
+              ) : (
+                <TrendingUp className="h-4 w-4" />
+              )}
             </span>
           </div>
-          <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 dark:text-white tabular-nums">
-            {monthSummary.fretesTotal}
+          <p
+            className={`mt-2 font-mono text-2xl font-semibold tabular-nums ${
+              monthSummary.totalLucroDias < 0
+                ? 'text-red-600 dark:text-red-400'
+                : 'text-emerald-700 dark:text-emerald-400'
+            }`}
+          >
+            {formatBrl(monthSummary.totalLucroDias)}
           </p>
           <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-            {formatBrl(monthSummary.fretesBruto)} em fretes
+            Margem: {monthSummary.margemDiasPercent}%
+            {monthSummary.fretesLucro !== 0
+              ? ` · Fretes: ${formatBrl(monthSummary.fretesLucro)}`
+              : ''}
           </p>
         </div>
       </div>
 
       {/* Sub-tabs + Primary Action */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-100/90 dark:bg-white/[0.03] p-1">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-100/90 dark:bg-white/[0.03] p-1">
           <button
             type="button"
             onClick={() => setSubTab('dias')}
@@ -752,6 +1022,18 @@ export function FretesSection({
             }`}
           >
             Fretes e Viagens ({fretes.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('tarifas')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              subTab === 'tarifas'
+                ? 'bg-white dark:bg-[#182234] text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <TableProperties className="h-3.5 w-3.5" />
+            Tabela de Preços &amp; Lucro
           </button>
         </div>
 
@@ -830,7 +1112,7 @@ export function FretesSection({
               Registrar Dias Trabalhados
             </button>
           </div>
-        ) : (
+        ) : subTab === 'fretes' ? (
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={freteStatusFilter}
@@ -853,6 +1135,23 @@ export function FretesSection({
               Novo Frete
             </button>
           </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            {(Object.keys(TABELA_OPERACAO_LABELS) as TabelaOperacao[]).map((tb) => (
+              <button
+                key={tb}
+                type="button"
+                onClick={() => setSimTabela(tb)}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  simTabela === tb
+                    ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
+                    : 'border-slate-300/90 dark:border-white/[0.1] bg-white dark:bg-[#0F1520] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                {TABELA_OPERACAO_LABELS[tb]}
+              </button>
+            ))}
+          </div>
         )}
       </div>
 
@@ -866,7 +1165,7 @@ export function FretesSection({
                   Folha Mensal de Motoristas — {getMonthLabel(selectedMonth)}
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Clique em qualquer dia da grade para lançar ou editar o dia trabalhado do motorista.
+                  Clique em qualquer dia da grade para lançar a rota, KM, veículo e calcular cliente, repasse e lucro automaticamente.
                 </p>
               </div>
             }
@@ -913,152 +1212,193 @@ export function FretesSection({
               </div>
             ) : (
               <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-white/[0.025] text-[10px] font-semibold text-slate-600 dark:text-slate-400">
-                      <th className="sticky left-0 z-10 min-w-[180px] border-r border-slate-200/80 dark:border-white/[0.07] bg-slate-50 dark:bg-[#111827] px-3.5 py-2.5">
-                        Motorista
+                <thead>
+                  <tr className="border-b border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-white/[0.025] text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                    <th className="sticky left-0 z-10 min-w-[180px] border-r border-slate-200/80 dark:border-white/[0.07] bg-slate-50 dark:bg-[#111827] px-3.5 py-2.5">
+                      Motorista
+                    </th>
+                    {dayColumns.map((col) => (
+                      <th
+                        key={col.dateStr}
+                        className={`min-w-[32px] px-1 py-2 text-center font-mono ${
+                          col.isWeekend
+                            ? 'bg-slate-100/80 dark:bg-white/[0.03] text-slate-500 dark:text-slate-400'
+                            : ''
+                        }`}
+                      >
+                        <span className="block leading-none">{col.day}</span>
+                        <span className="mt-0.5 block text-[9px] font-normal opacity-75">
+                          {col.weekdayShort}
+                        </span>
                       </th>
-                      {dayColumns.map((col) => (
-                        <th
-                          key={col.dateStr}
-                          className={`min-w-[32px] px-1 py-2 text-center font-mono ${
-                            col.isWeekend
-                              ? 'bg-slate-100/80 dark:bg-white/[0.03] text-slate-500 dark:text-slate-400'
-                              : ''
+                    ))}
+                    <th className="border-l border-slate-200/80 dark:border-white/[0.07] px-3 py-2 text-center whitespace-nowrap">
+                      Dias
+                    </th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">Cliente (R$)</th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">Repasse (R$)</th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">Lucro (R$)</th>
+                    <th className="px-3 py-2 text-right whitespace-nowrap">Fechamento</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/75 dark:divide-white/[0.06]">
+                  {matrixMotoristas.map((m) => {
+                    const isApproved = m.situacaoCadastral === 'aprovado';
+                    const isDeclined = m.situacaoCadastral === 'declinio';
+                    const driverMonthLogs = diasNoMes.filter((d) => d.motoristaId === m.id);
+                    const workedCount = driverMonthLogs.filter(
+                      (d) => d.status === 'trabalhado'
+                    ).length;
+                    const driverTotal = driverMonthLogs.reduce(
+                      (acc, d) => acc + (d.valorDiaria || 0),
+                      0
+                    );
+                    const driverCliente = driverMonthLogs.reduce(
+                      (acc, d) => acc + (d.valorCliente || 0),
+                      0
+                    );
+                    const driverLucro = driverMonthLogs.reduce(
+                      (acc, d) => acc + getDiaLucro(d),
+                      0
+                    );
+                    const hasClientOrProfit =
+                      driverCliente > 0 || driverMonthLogs.some((d) => d.lucroEmpresa !== undefined);
+                    const linkedVei = motLinkedVehicleMap.get(m.id);
+                    const plate = m.placa || linkedVei?.placa || '';
+                    const motTipo = m.tipoVeiculo || linkedVei?.tipoVeiculo || '';
+                    return (
+                      <tr
+                        key={m.id}
+                        className={
+                          isApproved
+                            ? 'bg-emerald-50/55 dark:bg-emerald-950/20 hover:bg-emerald-50 dark:hover:bg-emerald-950/35'
+                            : isDeclined
+                              ? 'bg-red-50/55 dark:bg-red-950/20 hover:bg-red-50 dark:hover:bg-red-950/35'
+                              : 'hover:bg-slate-50/80 dark:hover:bg-white/[0.02]'
+                        }
+                      >
+                        <td
+                          className={`sticky left-0 z-10 border-r border-slate-200/80 dark:border-white/[0.07] px-3.5 py-2 ${
+                            isApproved
+                              ? 'bg-emerald-50/95 dark:bg-[#0D1E1B]'
+                              : isDeclined
+                                ? 'bg-red-50/95 dark:bg-[#240D12]'
+                                : 'bg-white dark:bg-[#0F1520]'
                           }`}
                         >
-                          <span className="block leading-none">{col.day}</span>
-                          <span className="mt-0.5 block text-[9px] font-normal opacity-75">
-                            {col.weekdayShort}
-                          </span>
-                        </th>
-                      ))}
-                      <th className="border-l border-slate-200/80 dark:border-white/[0.07] px-3 py-2 text-center whitespace-nowrap">
-                        Dias
-                      </th>
-                      <th className="px-3 py-2 text-right whitespace-nowrap">Total (R$)</th>
-                      <th className="px-3 py-2 text-right whitespace-nowrap">Fechamento</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200/75 dark:divide-white/[0.06]">
-                    {matrixMotoristas.map((m) => {
-                      const isApproved = m.situacaoCadastral === 'aprovado';
-                      const driverMonthLogs = diasNoMes.filter((d) => d.motoristaId === m.id);
-                      const workedCount = driverMonthLogs.filter(
-                        (d) => d.status === 'trabalhado'
-                      ).length;
-                      const driverTotal = driverMonthLogs.reduce(
-                        (acc, d) => acc + (d.valorDiaria || 0),
-                        0
-                      );
-                      const plate = m.placa || motLinkedVehicleMap.get(m.id)?.placa || '';
-                      return (
-                        <tr
-                          key={m.id}
-                          className={
-                            isApproved
-                              ? 'bg-emerald-50/55 dark:bg-emerald-950/20 hover:bg-emerald-50 dark:hover:bg-emerald-950/35'
-                              : 'hover:bg-slate-50/80 dark:hover:bg-white/[0.02]'
-                          }
-                        >
-                          <td
-                            className={`sticky left-0 z-10 border-r border-slate-200/80 dark:border-white/[0.07] px-3.5 py-2 ${
+                          <p
+                            className={`truncate max-w-[165px] font-medium ${
                               isApproved
-                                ? 'bg-emerald-50/95 dark:bg-[#0D1E1B]'
-                                : 'bg-white dark:bg-[#0F1520]'
+                                ? 'text-emerald-900 dark:text-emerald-300'
+                                : isDeclined
+                                  ? 'text-red-900 dark:text-red-300'
+                                  : 'text-slate-900 dark:text-white'
                             }`}
                           >
-                            <p
-                              className={`truncate max-w-[165px] font-medium ${
-                                isApproved
-                                  ? 'text-emerald-900 dark:text-emerald-300'
-                                  : 'text-slate-900 dark:text-white'
+                            {m.nomeCompleto}
+                          </p>
+                          {(plate || motTipo || (m.kmPadrao && m.kmPadrao > 0)) && (
+                            <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                              {[
+                                plate,
+                                motTipo,
+                                m.kmPadrao && m.kmPadrao > 0 ? `${m.kmPadrao} km` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
+                        </td>
+                        {dayColumns.map((col) => {
+                          const entries = diaMatrixIndex.get(`${m.id}|${col.dateStr}`) || [];
+                          const first = entries[0];
+                          const badge = first ? getDayCellBadge(first) : null;
+                          return (
+                            <td
+                              key={col.dateStr}
+                              className={`px-0.5 py-1.5 text-center ${
+                                col.isWeekend ? 'bg-slate-50/80 dark:bg-white/[0.015]' : ''
                               }`}
                             >
-                              {m.nomeCompleto}
-                            </p>
-                            {plate && (
-                              <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                                {plate}
-                              </p>
-                            )}
-                          </td>
-                          {dayColumns.map((col) => {
-                            const entries = diaMatrixIndex.get(`${m.id}|${col.dateStr}`) || [];
-                            const first = entries[0];
-                            const badge = first ? getDayCellBadge(first) : null;
-                            return (
-                              <td
-                                key={col.dateStr}
-                                className={`px-0.5 py-1.5 text-center ${
-                                  col.isWeekend ? 'bg-slate-50/80 dark:bg-white/[0.015]' : ''
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  first
+                                    ? openEditWorkdayModal(first)
+                                    : openNewWorkdayModal(m.id, col.dateStr)
+                                }
+                                title={
+                                  badge
+                                    ? `${m.nomeCompleto} (${formatDatePtBr(col.dateStr)}): ${badge.title}${
+                                        entries.length > 1 ? ` (+${entries.length - 1} registro)` : ''
+                                      }`
+                                    : `Registrar dia ${formatDatePtBr(col.dateStr)} para ${m.nomeCompleto}`
+                                }
+                                className={`relative inline-flex h-6 w-6 items-center justify-center rounded border font-mono text-[10px] font-semibold transition-colors ${
+                                  badge
+                                    ? badge.classes
+                                    : 'border-transparent text-slate-300 dark:text-slate-600 hover:border-blue-500/40 hover:bg-blue-500/10 hover:text-blue-600 dark:hover:text-blue-400'
                                 }`}
                               >
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    first
-                                      ? openEditWorkdayModal(first)
-                                      : openNewWorkdayModal(m.id, col.dateStr)
-                                  }
-                                  title={
-                                    badge
-                                      ? `${m.nomeCompleto} (${formatDatePtBr(col.dateStr)}): ${badge.title}${
-                                          entries.length > 1 ? ` (+${entries.length - 1} registro)` : ''
-                                        }`
-                                      : `Registrar dia ${formatDatePtBr(col.dateStr)} para ${m.nomeCompleto}`
-                                  }
-                                  className={`relative inline-flex h-6 w-6 items-center justify-center rounded border font-mono text-[10px] font-semibold transition-colors ${
-                                    badge
-                                      ? badge.classes
-                                      : 'border-transparent text-slate-300 dark:text-slate-600 hover:border-blue-500/40 hover:bg-blue-500/10 hover:text-blue-600 dark:hover:text-blue-400'
-                                  }`}
-                                >
-                                  {badge ? badge.code : '·'}
-                                  {entries.length > 1 && (
-                                    <span className="absolute -right-1 -top-1 flex h-3 w-3 items-center justify-center rounded-full bg-blue-600 text-[8px] font-bold text-white">
-                                      {entries.length}
-                                    </span>
-                                  )}
-                                </button>
-                              </td>
-                            );
-                          })}
-                          <td className="border-l border-slate-200/80 dark:border-white/[0.07] px-3 py-2 text-center font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                            {workedCount}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono font-medium text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-                            {formatBrl(driverTotal)}
-                          </td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleDownloadMonthlyPdf(m)}
-                                disabled={driverMonthLogs.length === 0}
-                                title={`Baixar PDF de ${m.nomeCompleto}`}
-                                aria-label={`Baixar PDF de ${m.nomeCompleto}`}
-                                className="rounded-md border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0B0F17] p-1 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-white/[0.06] disabled:opacity-35"
-                              >
-                                <FileDown className="h-3.5 w-3.5" />
+                                {badge ? badge.code : '·'}
+                                {entries.length > 1 && (
+                                  <span className="absolute -right-1 -top-1 flex h-3 w-3 items-center justify-center rounded-full bg-blue-600 text-[8px] font-bold text-white">
+                                    {entries.length}
+                                  </span>
+                                )}
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => openClosingModal(m.id)}
-                                disabled={driverMonthLogs.length === 0}
-                                title={`Gerar repasse financeiro de ${m.nomeCompleto}`}
-                                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-35"
-                              >
-                                <Receipt className="h-3 w-3" />
-                                Repasse
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                            </td>
+                          );
+                        })}
+                        <td className="border-l border-slate-200/80 dark:border-white/[0.07] px-3 py-2 text-center font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
+                          {workedCount}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-medium text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
+                          {driverCliente > 0 ? formatBrl(driverCliente) : '—'}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-medium text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
+                          {formatBrl(driverTotal)}
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                            !hasClientOrProfit
+                              ? 'text-slate-400 dark:text-slate-500'
+                              : driverLucro < 0
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {hasClientOrProfit ? formatBrl(driverLucro) : '—'}
+                        </td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadMonthlyPdf(m)}
+                              disabled={driverMonthLogs.length === 0}
+                              title={`Baixar PDF de ${m.nomeCompleto}`}
+                              aria-label={`Baixar PDF de ${m.nomeCompleto}`}
+                              className="rounded-md border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0B0F17] p-1 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-white/[0.06] disabled:opacity-35"
+                            >
+                              <FileDown className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openClosingModal(m.id)}
+                              disabled={driverMonthLogs.length === 0}
+                              title={`Gerar repasse financeiro de ${m.nomeCompleto}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-35"
+                            >
+                              <Receipt className="h-3 w-3" />
+                              Repasse
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             )}
           </ScrollableTableCard>
 
@@ -1089,239 +1429,303 @@ export function FretesSection({
             }
           >
             <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-white/[0.025] text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    <th className="px-3.5 py-3">Data</th>
-                    <th className="px-3.5 py-3">Motorista</th>
-                    <th className="px-3.5 py-3">Rota / Operação</th>
-                    <th className="px-3.5 py-3">Placa</th>
-                    <th className="px-3.5 py-3">Proprietário</th>
-                    <th className="px-3.5 py-3">Turno</th>
-                    <th className="px-3.5 py-3">Diária (R$)</th>
-                    <th className="px-3.5 py-3">Status</th>
-                    <th className="px-3.5 py-3 text-right">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/75 dark:divide-white/[0.06]">
-                  {filteredDias.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={9}
-                        className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400"
-                      >
-                        Nenhum dia registrado para {getMonthLabel(selectedMonth)}. Clique em
-                        &ldquo;Registrar Dias Trabalhados&rdquo; ou em qualquer célula da grade acima.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredDias.map((d) => {
-                      const safeMotId = motMap.has(d.motoristaId) ? d.motoristaId : '';
-                      const safePropId =
-                        d.proprietarioId && propMap.has(d.proprietarioId) ? d.proprietarioId : '';
-                      const safeVeiId =
-                        d.veiculoId && veiMap.has(d.veiculoId) ? d.veiculoId : '';
-                      const saveDia = async (patch: Partial<DiaTrabalhado>) => {
-                        try {
-                          await updateDiaTrabalhado(d.id, {
-                            ...(d.proprietarioId && !propMap.has(d.proprietarioId)
-                              ? { proprietarioId: '' }
-                              : {}),
-                            ...(d.veiculoId && !veiMap.has(d.veiculoId) ? { veiculoId: '' } : {}),
-                            ...patch,
-                          });
-                        } catch (err) {
-                          onToast(
-                            'error',
-                            err instanceof Error ? err.message : 'Erro ao atualizar dia trabalhado.'
-                          );
-                        }
-                      };
-                      return (
-                        <tr
-                          key={d.id}
-                          className="transition-colors hover:bg-slate-50/90 dark:hover:bg-white/[0.025]"
-                        >
-                          <td className="px-2.5 py-2 min-w-[115px]">
-                            <EditableCell
-                              value={d.data}
-                              type="date"
-                              mono
-                              displayValue={formatDatePtBr(d.data)}
-                              onSave={async (val) => {
-                                if (val) await saveDia({ data: val });
-                              }}
-                            />
-                          </td>
-                          <td className="px-2.5 py-2 min-w-[160px]">
-                            <select
-                              value={safeMotId}
-                              onChange={async (e) => {
-                                if (e.target.value) {
-                                  await saveDia({ motoristaId: e.target.value });
-                                }
-                              }}
-                              className={inlineSelectCls}
-                            >
-                              {motoristas.map((m) => (
-                                <option key={m.id} value={m.id}>
-                                  {m.nomeCompleto}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                          <td className="px-2.5 py-2 min-w-[165px]">
-                            <EditableCell
-                              value={d.rota}
-                              placeholder="Definir rota"
-                              onSave={async (val) => {
-                                await saveDia({ rota: val });
-                              }}
-                            />
-                          </td>
-                          <td className="px-2.5 py-2 min-w-[100px]">
-                            <EditableCell
-                              value={d.placa || (safeVeiId ? veiMap.get(safeVeiId)?.placa || '' : '')}
-                              mono
-                              placeholder="Placa"
-                              onSave={async (val) => {
-                                await saveDia({ placa: val.toUpperCase() });
-                              }}
-                            />
-                          </td>
-                          <td className="px-2.5 py-2 min-w-[145px]">
-                            <select
-                              value={safePropId}
-                              onChange={async (e) => {
-                                await saveDia({ proprietarioId: e.target.value });
-                              }}
-                              className={inlineSelectCls}
-                            >
-                              <option value="">Sem vínculo</option>
-                              {proprietarios.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.nomeCompleto}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                          <td className="px-2.5 py-2 min-w-[125px]">
-                            <select
-                              value={d.turno}
-                              onChange={async (e) => {
-                                await saveDia({ turno: e.target.value as TurnoTrabalho });
-                              }}
-                              className={inlineSelectCls}
-                            >
-                              {(Object.keys(TURNO_TRABALHO_LABELS) as TurnoTrabalho[]).map((t) => (
-                                <option key={t} value={t}>
-                                  {TURNO_TRABALHO_LABELS[t]}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                          <td className="px-2.5 py-2 min-w-[105px]">
-                            <EditableCell
-                              value={String(d.valorDiaria || 0)}
-                              mono
-                              displayValue={formatBrl(d.valorDiaria || 0)}
-                              onSave={async (val) => {
-                                const parsed = Number(val.replace(',', '.'));
-                                if (Number.isFinite(parsed) && parsed >= 0) {
-                                  await saveDia({ valorDiaria: parsed });
-                                }
-                              }}
-                            />
-                          </td>
-                          <td className="px-2.5 py-2 min-w-[120px]">
-                            <select
-                              value={d.status}
-                              onChange={async (e) => {
-                                await saveDia({ status: e.target.value as StatusDiaTrabalhado });
-                              }}
-                              className={`${statusSelectCls} ${statusDiaColorMap[d.status]}`}
-                            >
-                              {(Object.keys(STATUS_DIA_LABELS) as StatusDiaTrabalhado[]).map(
-                                (st) => (
-                                  <option key={st} value={st}>
-                                    {STATUS_DIA_LABELS[st]}
-                                  </option>
-                                )
-                              )}
-                            </select>
-                          </td>
-                          <td className="px-3.5 py-2 text-right">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openEditWorkdayModal(d)}
-                                className="rounded-md p-1.5 text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-white/[0.06] hover:text-slate-700 dark:hover:text-white"
-                                title="Editar registro"
-                                aria-label="Editar dia trabalhado"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await deleteDiaTrabalhado(d.id);
-                                    onToast('success', 'Registro de dia trabalhado removido.');
-                                  } catch (err) {
-                                    onToast(
-                                      'error',
-                                      err instanceof Error
-                                        ? err.message
-                                        : 'Erro ao excluir dia trabalhado.'
-                                    );
-                                  }
-                                }}
-                                className="rounded-md p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
-                                title="Excluir registro"
-                                aria-label="Excluir dia trabalhado"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-          </ScrollableTableCard>
-        </div>
-      ) : (
-        /* FRETES E VIAGENS SUB-TAB */
-        <ScrollableTableCard header="Controle operacional de fretes e viagens integrado aos cadastros de proprietários, motoristas e veículos.">
-          <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-white/[0.025] text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  <th className="px-3.5 py-3">Cliente</th>
-                  <th className="px-3.5 py-3">Origem</th>
-                  <th className="px-3.5 py-3">Destino</th>
-                  <th className="px-3.5 py-3">Saída</th>
-                  <th className="px-3.5 py-3">Proprietário</th>
+                  <th className="px-3.5 py-3">Data</th>
                   <th className="px-3.5 py-3">Motorista</th>
-                  <th className="px-3.5 py-3">Veículo</th>
-                  <th className="px-3.5 py-3">Frete (R$)</th>
+                  <th className="px-3.5 py-3">Rota / Operação</th>
+                  <th className="px-3.5 py-3">KM / Veíc.</th>
+                  <th className="px-3.5 py-3">Placa</th>
+                  <th className="px-3.5 py-3">Turno</th>
+                  <th className="px-3.5 py-3">Cliente (R$)</th>
                   <th className="px-3.5 py-3">Repasse (R$)</th>
+                  <th className="px-3.5 py-3 text-right">Lucro (R$)</th>
                   <th className="px-3.5 py-3">Status</th>
                   <th className="px-3.5 py-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/75 dark:divide-white/[0.06]">
-                {filteredFretes.length === 0 ? (
+                {filteredDias.length === 0 ? (
                   <tr>
                     <td
                       colSpan={11}
-                      className="px-4 py-12 text-center text-xs text-slate-500 dark:text-slate-400"
+                      className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400"
                     >
-                      Nenhum frete registrado ainda.
+                      Nenhum dia registrado para {getMonthLabel(selectedMonth)}. Clique em
+                      &ldquo;Registrar Dias Trabalhados&rdquo; ou em qualquer célula da grade acima.
                     </td>
                   </tr>
                 ) : (
-                  filteredFretes.map((f) => (
+                  filteredDias.map((d) => {
+                    const safeMotId = motMap.has(d.motoristaId) ? d.motoristaId : '';
+                    const safeVeiId =
+                      d.veiculoId && veiMap.has(d.veiculoId) ? d.veiculoId : '';
+                    const veicTipo =
+                      d.tipoVeiculo || (safeVeiId ? veiMap.get(safeVeiId)?.tipoVeiculo || '' : '');
+                    const valCli = d.valorCliente || 0;
+                    const valRep = d.valorDiaria || 0;
+                    const valLucro = getDiaLucro(d);
+                    const hasClientData = valCli > 0 || d.lucroEmpresa !== undefined;
+
+                    const saveDia = async (patch: Partial<DiaTrabalhado>) => {
+                      try {
+                        await updateDiaTrabalhado(d.id, {
+                          ...(d.proprietarioId && !propMap.has(d.proprietarioId)
+                            ? { proprietarioId: '' }
+                            : {}),
+                          ...(d.veiculoId && !veiMap.has(d.veiculoId) ? { veiculoId: '' } : {}),
+                          ...patch,
+                        });
+                      } catch (err) {
+                        onToast(
+                          'error',
+                          err instanceof Error ? err.message : 'Erro ao atualizar dia trabalhado.'
+                        );
+                      }
+                    };
+                    return (
+                      <tr
+                        key={d.id}
+                        className="transition-colors hover:bg-slate-50/90 dark:hover:bg-white/[0.025]"
+                      >
+                        <td className="px-2.5 py-2 min-w-[115px]">
+                          <EditableCell
+                            value={d.data}
+                            type="date"
+                            mono
+                            displayValue={formatDatePtBr(d.data)}
+                            onSave={async (val) => {
+                              if (val) await saveDia({ data: val });
+                            }}
+                          />
+                        </td>
+                        <td className="px-2.5 py-2 min-w-[160px]">
+                          <select
+                            value={safeMotId}
+                            onChange={async (e) => {
+                              if (e.target.value) {
+                                await saveDia({ motoristaId: e.target.value });
+                              }
+                            }}
+                            className={inlineSelectCls}
+                          >
+                            {motoristas.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.nomeCompleto}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-2.5 py-2 min-w-[160px]">
+                          <EditableCell
+                            value={d.rota}
+                            placeholder="Definir rota"
+                            onSave={async (val) => {
+                              await saveDia({ rota: val });
+                            }}
+                          />
+                        </td>
+                        <td className="px-2.5 py-2 min-w-[130px]">
+                          <div className="flex items-center gap-1.5">
+                            <EditableCell
+                              value={String(d.kmRodado || 0)}
+                              mono
+                              displayValue={d.kmRodado ? `${d.kmRodado} km` : 'Informar KM'}
+                              onSave={async (val) => {
+                                const parsed = Number(val.replace(',', '.'));
+                                if (Number.isFinite(parsed) && parsed >= 0) {
+                                  if (veicTipo && parsed > 0) {
+                                    const calc = calculateRoutePricing({
+                                      tabelaOperacao: d.tabelaOperacao || 'padrao',
+                                      kmRodado: parsed,
+                                      tipoVeiculo: veicTipo,
+                                      customRows: tarifasTabela,
+                                    });
+                                    if (calc.matched) {
+                                      await saveDia({
+                                        kmRodado: parsed,
+                                        tipoVeiculo: veicTipo,
+                                        valorCliente: calc.valorCliente,
+                                        valorDiaria: calc.valorRepasse,
+                                        lucroEmpresa: calc.lucroEmpresa,
+                                      });
+                                      return;
+                                    }
+                                  }
+                                  await saveDia({ kmRodado: parsed });
+                                }
+                              }}
+                            />
+                            {veicTipo && (
+                              <span className="shrink-0 rounded bg-slate-100 dark:bg-white/[0.07] px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                                {veicTipo}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-2.5 py-2 min-w-[95px]">
+                          <EditableCell
+                            value={d.placa || (safeVeiId ? veiMap.get(safeVeiId)?.placa || '' : '')}
+                            mono
+                            placeholder="Placa"
+                            onSave={async (val) => {
+                              await saveDia({ placa: val.toUpperCase() });
+                            }}
+                          />
+                        </td>
+                        <td className="px-2.5 py-2 min-w-[120px]">
+                          <select
+                            value={d.turno}
+                            onChange={async (e) => {
+                              await saveDia({ turno: e.target.value as TurnoTrabalho });
+                            }}
+                            className={inlineSelectCls}
+                          >
+                            {(Object.keys(TURNO_TRABALHO_LABELS) as TurnoTrabalho[]).map((t) => (
+                              <option key={t} value={t}>
+                                {TURNO_TRABALHO_LABELS[t]}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-2.5 py-2 min-w-[105px]">
+                          <EditableCell
+                            value={String(valCli)}
+                            mono
+                            displayValue={valCli > 0 ? formatBrl(valCli) : '—'}
+                            onSave={async (val) => {
+                              const parsed = Number(val.replace(',', '.'));
+                              if (Number.isFinite(parsed) && parsed >= 0) {
+                                await saveDia({
+                                  valorCliente: parsed,
+                                  lucroEmpresa: Math.round((parsed - valRep) * 100) / 100,
+                                });
+                              }
+                            }}
+                          />
+                        </td>
+                        <td className="px-2.5 py-2 min-w-[105px]">
+                          <EditableCell
+                            value={String(valRep)}
+                            mono
+                            displayValue={formatBrl(valRep)}
+                            onSave={async (val) => {
+                              const parsed = Number(val.replace(',', '.'));
+                              if (Number.isFinite(parsed) && parsed >= 0) {
+                                await saveDia({
+                                  valorDiaria: parsed,
+                                  ...(hasClientData
+                                    ? { lucroEmpresa: Math.round((valCli - parsed) * 100) / 100 }
+                                    : {}),
+                                });
+                              }
+                            }}
+                          />
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                            !hasClientData
+                              ? 'text-slate-400 dark:text-slate-500'
+                              : valLucro < 0
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          {hasClientData ? formatBrl(valLucro) : '—'}
+                        </td>
+                        <td className="px-2.5 py-2 min-w-[115px]">
+                          <select
+                            value={d.status}
+                            onChange={async (e) => {
+                              await saveDia({ status: e.target.value as StatusDiaTrabalhado });
+                            }}
+                            className={`${statusSelectCls} ${statusDiaColorMap[d.status]}`}
+                          >
+                            {(Object.keys(STATUS_DIA_LABELS) as StatusDiaTrabalhado[]).map((st) => (
+                              <option key={st} value={st}>
+                                {STATUS_DIA_LABELS[st]}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-3.5 py-2 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditWorkdayModal(d)}
+                              className="rounded-md p-1.5 text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-white/[0.06] hover:text-slate-700 dark:hover:text-white"
+                              title="Editar registro"
+                              aria-label="Editar dia trabalhado"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await deleteDiaTrabalhado(d.id);
+                                  onToast('success', 'Registro de dia trabalhado removido.');
+                                } catch (err) {
+                                  onToast(
+                                    'error',
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Erro ao excluir dia trabalhado.'
+                                  );
+                                }
+                              }}
+                              className="rounded-md p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
+                              title="Excluir registro"
+                              aria-label="Excluir dia trabalhado"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </ScrollableTableCard>
+        </div>
+      ) : subTab === 'fretes' ? (
+        /* FRETES E VIAGENS SUB-TAB */
+        <ScrollableTableCard header="Controle operacional de fretes e viagens com apuração automática de repasse e lucro por KM e veículo.">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-white/[0.025] text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                <th className="px-3.5 py-3">Cliente</th>
+                <th className="px-3.5 py-3">Origem</th>
+                <th className="px-3.5 py-3">Destino</th>
+                <th className="px-3.5 py-3">Saída</th>
+                <th className="px-3.5 py-3">KM / Veíc.</th>
+                <th className="px-3.5 py-3">Motorista</th>
+                <th className="px-3.5 py-3">Veículo</th>
+                <th className="px-3.5 py-3">Cliente (R$)</th>
+                <th className="px-3.5 py-3">Repasse (R$)</th>
+                <th className="px-3.5 py-3 text-right">Lucro (R$)</th>
+                <th className="px-3.5 py-3">Status</th>
+                <th className="px-3.5 py-3 text-right">Ações</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200/75 dark:divide-white/[0.06]">
+              {filteredFretes.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={12}
+                    className="px-4 py-12 text-center text-xs text-slate-500 dark:text-slate-400"
+                  >
+                    Nenhum frete registrado ainda.
+                  </td>
+                </tr>
+              ) : (
+                filteredFretes.map((f) => {
+                  const freteLucro = Math.round(((f.valorFrete || 0) - (f.valorRepasse || 0)) * 100) / 100;
+                  const tipoVeic =
+                    f.tipoVeiculo || (f.veiculoId ? veiMap.get(f.veiculoId)?.tipoVeiculo || '' : '');
+                  return (
                     <tr
                       key={f.id}
                       className="transition-colors hover:bg-slate-50/90 dark:hover:bg-white/[0.025]"
@@ -1361,21 +1765,10 @@ export function FretesSection({
                           }}
                         />
                       </td>
-                      <td className="px-2.5 py-2 min-w-[140px]">
-                        <select
-                          value={f.proprietarioId}
-                          onChange={async (e) => {
-                            await updateFrete(f.id, { proprietarioId: e.target.value });
-                          }}
-                          className={inlineSelectCls}
-                        >
-                          <option value="">Sem vínculo</option>
-                          {proprietarios.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.nomeCompleto}
-                            </option>
-                          ))}
-                        </select>
+                      <td className="px-3 py-2 min-w-[105px] font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {f.kmRodado || tipoVeic
+                          ? `${f.kmRodado ? `${f.kmRodado} km` : '—'}${tipoVeic ? ` · ${tipoVeic}` : ''}`
+                          : '—'}
                       </td>
                       <td className="px-2.5 py-2 min-w-[140px]">
                         <select
@@ -1435,6 +1828,15 @@ export function FretesSection({
                           }}
                         />
                       </td>
+                      <td
+                        className={`px-3 py-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                          freteLucro < 0
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {formatBrl(freteLucro)}
+                      </td>
                       <td className="px-2.5 py-2 min-w-[120px]">
                         <select
                           value={f.status}
@@ -1472,11 +1874,280 @@ export function FretesSection({
                         </button>
                       </td>
                     </tr>
-                  ))
-                )}
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </ScrollableTableCard>
+      ) : (
+        /* TABELA DE PRECOS & SIMULADOR DE LUCRO SUB-TAB */
+        <div className="space-y-6">
+          {/* Interactive Profit Simulator */}
+          <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#0F1520] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 dark:border-white/[0.07] pb-4">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                  <Calculator className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Simulador de Lucro &amp; Repasse por KM e Veículo
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Informe a operação, categoria do veículo e KM final para visualizar instantaneamente o valor do cliente, repasse e lucro da empresa.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+              <div>
+                <label className={modalLabelCls}>Operação / Tabela Cliente</label>
+                <select
+                  value={simTabela}
+                  onChange={(e) => setSimTabela(e.target.value as TabelaOperacao)}
+                  className={modalInputCls}
+                >
+                  {(Object.keys(TABELA_OPERACAO_LABELS) as TabelaOperacao[]).map((tb) => (
+                    <option key={tb} value={tb}>
+                      {TABELA_OPERACAO_LABELS[tb]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={modalLabelCls}>Tipo de Veículo</label>
+                <select
+                  value={simTipoVeiculo}
+                  onChange={(e) =>
+                    setSimTipoVeiculo(e.target.value as Exclude<TipoVeiculo, ''>)
+                  }
+                  className={modalInputCls}
+                >
+                  {VEHICLE_PRICING_TYPES.map((tp) => (
+                    <option key={tp} value={tp}>
+                      {tp}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={modalLabelCls}>KM Final da Rota</label>
+                <input
+                  type="number"
+                  step="1"
+                  min="0"
+                  value={simKm}
+                  onChange={(e) => setSimKm(e.target.value)}
+                  placeholder="Ex.: 45"
+                  className={`${modalInputCls} font-mono`}
+                />
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <div className="rounded-lg border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#0B0F17] px-4 py-3">
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Faixa Aplicada
+                </p>
+                <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+                  {simPricing.matched ? simPricing.faixaLabel : 'Informe o KM'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#0B0F17] px-4 py-3">
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Cliente Paga (El Nathan)
+                </p>
+                <p className="mt-1 font-mono text-base font-bold text-slate-900 dark:text-white tabular-nums">
+                  {formatBrl(simPricing.valorCliente)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#0B0F17] px-4 py-3">
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Repasse Motorista ({simTipoVeiculo})
+                </p>
+                <p className="mt-1 font-mono text-base font-bold text-blue-700 dark:text-blue-400 tabular-nums">
+                  {formatBrl(simPricing.valorRepasse)}
+                </p>
+              </div>
+              <div
+                className={`rounded-lg border px-4 py-3 ${
+                  simPricing.lucroEmpresa < 0
+                    ? 'border-red-500/35 bg-red-500/10'
+                    : 'border-emerald-500/35 bg-emerald-500/10'
+                }`}
+              >
+                <p
+                  className={`text-[11px] font-medium ${
+                    simPricing.lucroEmpresa < 0
+                      ? 'text-red-700 dark:text-red-300'
+                      : 'text-emerald-800 dark:text-emerald-300'
+                  }`}
+                >
+                  Lucro Líquido El Nathan
+                </p>
+                <p
+                  className={`mt-1 font-mono text-base font-bold tabular-nums ${
+                    simPricing.lucroEmpresa < 0
+                      ? 'text-red-700 dark:text-red-300'
+                      : 'text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  {simPricing.lucroEmpresa > 0 ? '+' : ''}
+                  {formatBrl(simPricing.lucroEmpresa)}{' '}
+                  <span className="text-xs font-semibold">({simPricing.margemPercent}%)</span>
+                </p>
+              </div>
+            </div>
+
+            {simPricing.vanWithoutRepasse && (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3.5 py-2 text-xs text-blue-800 dark:text-blue-300">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>
+                  O repasse de motorista para <strong>Van</strong> ainda está zerado (R$ 0,00). Clique em &ldquo;Editar&rdquo; na tabela abaixo para definir o valor pago ao agregado de Van.
+                </span>
+              </div>
+            )}
+
+            {simPricing.matched && simPricing.lucroEmpresa < 0 && (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3.5 py-2 text-xs text-red-800 dark:text-red-300">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>
+                  Atenção: nesta faixa ({simPricing.faixaLabel} · {simTipoVeiculo}), o repasse cadastrado para o motorista excede o valor pago pelo cliente em{' '}
+                  <strong>{formatBrl(Math.abs(simPricing.lucroEmpresa))}</strong>. Ajuste o valor na tabela abaixo se necessário.
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Alert summary about negative margin brackets from flyers */}
+          <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#0F1520] px-5 py-4 text-xs text-slate-600 dark:text-slate-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p>
+                <strong className="text-slate-900 dark:text-white">Diagnóstico das Tabelas Cadastradas:</strong>{' '}
+                <span className="text-emerald-700 dark:text-emerald-400 font-medium">Van e HR</span> possuem margem positiva em todas as faixas (Van: +R$ 15 a +R$ 50; HR: +R$ 30 a +R$ 62).{' '}
+                <span className="text-red-600 dark:text-red-400 font-medium">VUC e Médio</span> nas tabelas enviadas de repasse estão acima da tabela do cliente (prejuízo em vermelho). Clique em <strong>Editar</strong> em qualquer faixa para ajustar.
+              </p>
+            </div>
+          </div>
+
+          {/* Comparative Matrix Table */}
+          <ScrollableTableCard
+            header={
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Comparativo Cliente × Repasse Motorista × Lucro — {TABELA_OPERACAO_LABELS[simTabela]}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Em cada categoria, visualize: Valor Pago pelo Cliente / Repasse ao Motorista / Lucro Líquido El Nathan.
+                </p>
+              </div>
+            }
+          >
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-white/[0.025] text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  <th className="px-4 py-3 whitespace-nowrap">Faixa KM</th>
+                  {VEHICLE_PRICING_TYPES.map((tp) => (
+                    <th key={tp} className="px-4 py-3 whitespace-nowrap">
+                      {tp} (Cliente / Repasse / Lucro)
+                    </th>
+                  ))}
+                  <th className="px-4 py-3 text-right whitespace-nowrap">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/75 dark:divide-white/[0.06]">
+                {currentTariffRows.map((row) => (
+                  <tr
+                    key={row.key}
+                    className="transition-colors hover:bg-slate-50/80 dark:hover:bg-white/[0.02]"
+                  >
+                    <td className="px-4 py-3 font-mono font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                      <span>{row.label}</span>
+                      {row.customId && (
+                        <span className="ml-2 rounded border border-blue-500/30 bg-blue-500/10 px-1.5 py-0.5 text-[9px] font-medium text-blue-700 dark:text-blue-300">
+                          Editado
+                        </span>
+                      )}
+                    </td>
+                    {VEHICLE_PRICING_TYPES.map((tp) => {
+                      const p = extractVehiclePrices(row, tp);
+                      const isVanUnconfigured = tp === 'Van' && p.valorRepasse === 0;
+                      const isNegative = p.lucro < 0;
+                      return (
+                        <td key={tp} className="px-4 py-3 whitespace-nowrap">
+                          <div className="space-y-0.5 font-mono text-[11px] tabular-nums">
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="text-slate-500 dark:text-slate-400">Cli:</span>
+                              <span className="font-medium text-slate-900 dark:text-white">
+                                {formatBrl(p.valorCliente)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="text-slate-500 dark:text-slate-400">Rep:</span>
+                              <span className="text-blue-700 dark:text-blue-400">
+                                {isVanUnconfigured ? 'Definir' : formatBrl(p.valorRepasse)}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-3 border-t border-slate-200/70 dark:border-white/[0.06] pt-0.5">
+                              <span className="text-slate-500 dark:text-slate-400">Lucro:</span>
+                              <span
+                                className={`font-bold ${
+                                  isVanUnconfigured
+                                    ? 'text-slate-400 dark:text-slate-500'
+                                    : isNegative
+                                      ? 'text-red-600 dark:text-red-400'
+                                      : 'text-emerald-700 dark:text-emerald-400'
+                                }`}
+                              >
+                                {isVanUnconfigured
+                                  ? '—'
+                                  : `${p.lucro > 0 ? '+' : ''}${formatBrl(p.lucro)}`}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                      );
+                    })}
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openTariffEditor(row)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0B0F17] px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.06]"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Editar
+                        </button>
+                        {row.customId && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await deleteTarifaTabela(row.customId!);
+                                onToast('success', `Faixa ${row.label} restaurada para o padrão.`);
+                              } catch (err) {
+                                onToast(
+                                  'error',
+                                  err instanceof Error ? err.message : 'Erro ao restaurar faixa.'
+                                );
+                              }
+                            }}
+                            title="Restaurar valores originais da tabela"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0B0F17] p-1.5 text-slate-500 hover:text-red-600 dark:hover:text-red-400"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
-        </ScrollableTableCard>
+          </ScrollableTableCard>
+        </div>
       )}
 
       {/* Modal de Registro / Edição de Dias Trabalhados */}
@@ -1491,7 +2162,7 @@ export function FretesSection({
                     : `Registrar Dias Trabalhados — ${getMonthLabel(selectedMonth)}`}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Selecione o motorista e marque um ou vários dias trabalhados na rota.
+                  Selecione o motorista, tipo de veículo e KM final para calcular repasse e lucro automaticamente.
                 </p>
               </div>
               <button
@@ -1591,7 +2262,7 @@ export function FretesSection({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-slate-400 dark:text-slate-500 mb-1.5">
+                    <div className="mb-1.5 grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-slate-400 dark:text-slate-500">
                       <span>Dom</span>
                       <span>Seg</span>
                       <span>Ter</span>
@@ -1636,6 +2307,136 @@ export function FretesSection({
                     </div>
                   </div>
                 )}
+
+                {/* Cálculo Automático por Tabela KM e Tipo de Veículo */}
+                <div className="sm:col-span-2 rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#0B0F17] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-white">
+                      Cálculo Automático (Tabela KM &amp; Tipo de Veículo)
+                    </span>
+                    {workdayLivePricing.matched && (
+                      <span className="font-mono text-[11px] font-medium text-blue-700 dark:text-blue-400">
+                        Faixa: {workdayLivePricing.faixaLabel}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className={modalLabelCls}>Tabela / Operação</label>
+                      <select
+                        value={formTabela}
+                        onChange={(e) => {
+                          const nextTabela = e.target.value as TabelaOperacao;
+                          setFormTabela(nextTabela);
+                          applyWorkdayAutoPricing(nextTabela, formKm, formTipoVeiculo);
+                        }}
+                        className={modalInputCls}
+                      >
+                        {(Object.keys(TABELA_OPERACAO_LABELS) as TabelaOperacao[]).map((tb) => (
+                          <option key={tb} value={tb}>
+                            {TABELA_OPERACAO_LABELS[tb]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={modalLabelCls}>Tipo de Veículo</label>
+                      <select
+                        value={formTipoVeiculo}
+                        onChange={(e) => {
+                          const nextTipo = e.target.value as TipoVeiculo;
+                          setFormTipoVeiculo(nextTipo);
+                          applyWorkdayAutoPricing(formTabela, formKm, nextTipo);
+                        }}
+                        className={modalInputCls}
+                      >
+                        <option value="">Selecionar...</option>
+                        {VEHICLE_PRICING_TYPES.map((tp) => (
+                          <option key={tp} value={tp}>
+                            {tp}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={modalLabelCls}>KM Final da Rota</label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        value={formKm}
+                        onChange={(e) => {
+                          const nextKm = e.target.value;
+                          setFormKm(nextKm);
+                          applyWorkdayAutoPricing(formTabela, nextKm, formTipoVeiculo);
+                        }}
+                        placeholder="Ex.: 45"
+                        className={`${modalInputCls} font-mono`}
+                      />
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const vCli = Number(formValorCliente.replace(',', '.')) || 0;
+                    const vRep = Number(formValorDiaria.replace(',', '.')) || 0;
+                    if (!workdayLivePricing.matched && vCli === 0 && vRep === 0) return null;
+                    const lucroDia = Math.round((vCli - vRep) * 100) / 100;
+                    const margemDia = vCli > 0 ? Math.round((lucroDia / vCli) * 1000) / 10 : 0;
+                    const diasCount = editingDia ? 1 : Math.max(1, formDates.length);
+                    return (
+                      <div
+                        className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                          lucroDia < 0
+                            ? 'border-red-500/35 bg-red-500/10 text-red-800 dark:text-red-300'
+                            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            Cliente: <strong>{formatBrl(vCli)}</strong> · Repasse:{' '}
+                            <strong>{formatBrl(vRep)}</strong>
+                          </span>
+                          <span className="font-mono font-bold">
+                            Lucro/dia: {lucroDia > 0 ? '+' : ''}
+                            {formatBrl(lucroDia)} ({margemDia}%)
+                            {diasCount > 1 && ` · Total (${diasCount}d): ${formatBrl(lucroDia * diasCount)}`}
+                          </span>
+                        </div>
+                        {workdayLivePricing.vanWithoutRepasse && (
+                          <p className="mt-1 text-[11px] opacity-90">
+                            Repasse padrão de Van está zerado — digite o repasse desejado abaixo ou configure na aba Tabela de Preços.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <div>
+                  <label className={modalLabelCls}>Valor Pago pelo Cliente (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={formValorCliente}
+                    onChange={(e) => setFormValorCliente(e.target.value)}
+                    placeholder="0,00"
+                    className={`${modalInputCls} font-mono`}
+                  />
+                </div>
+
+                <div>
+                  <label className={modalLabelCls}>Repasse Motorista / Diária (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={formValorDiaria}
+                    onChange={(e) => setFormValorDiaria(e.target.value)}
+                    placeholder="0,00"
+                    className={`${modalInputCls} font-mono`}
+                  />
+                </div>
 
                 <div>
                   <label className={modalLabelCls}>Rota / Operação</label>
@@ -1683,19 +2484,6 @@ export function FretesSection({
                 </div>
 
                 <div>
-                  <label className={modalLabelCls}>Valor da Diária (R$)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={formValorDiaria}
-                    onChange={(e) => setFormValorDiaria(e.target.value)}
-                    placeholder="0,00"
-                    className={`${modalInputCls} font-mono`}
-                  />
-                </div>
-
-                <div>
                   <label className={modalLabelCls}>Status</label>
                   <select
                     value={formStatus}
@@ -1726,7 +2514,7 @@ export function FretesSection({
                   </select>
                 </div>
 
-                <div className="sm:col-span-2">
+                <div>
                   <label className={modalLabelCls}>Observações</label>
                   <input
                     type="text"
@@ -1736,6 +2524,24 @@ export function FretesSection({
                     className={modalInputCls}
                   />
                 </div>
+
+                {!editingDia && formStatus === 'trabalhado' && (
+                  <div className="sm:col-span-2">
+                    <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#0B0F17] px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={formAutoLaunchFinanceiro}
+                        onChange={(e) => setFormAutoLaunchFinanceiro(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>
+                        Lançar repasse automático no <strong>Financeiro</strong> agora (
+                        {formatBrl((Number(formValorDiaria.replace(',', '.')) || 0) * (formDates.length || 0))}
+                        )
+                      </span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 dark:border-white/[0.07] pt-4">
@@ -1805,7 +2611,7 @@ export function FretesSection({
                   Fechamento de Diárias para o Financeiro
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Calcula os dias lançados em {getMonthLabel(selectedMonth)} e cria o repasse no módulo Financeiro.
+                  Apura faturamento cliente, repasse e lucro em {getMonthLabel(selectedMonth)}.
                 </p>
               </div>
               <button
@@ -1882,16 +2688,34 @@ export function FretesSection({
                   (d) => d.status === 'trabalhado' && d.turno === 'extra'
                 ).length;
                 const calcTotal = items.reduce((acc, d) => acc + (d.valorDiaria || 0), 0);
+                const calcCliente = items.reduce((acc, d) => acc + (d.valorCliente || 0), 0);
+                const calcLucro = items.reduce((acc, d) => acc + getDiaLucro(d), 0);
                 return (
-                  <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-3 text-xs">
+                  <div className="space-y-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium text-emerald-800 dark:text-emerald-300">
                         {worked} dia(s) trabalhado(s) · {extras} extra(s) · {items.length} registro(s)
                       </span>
                       <span className="font-mono font-bold text-emerald-800 dark:text-emerald-200">
-                        Calculado: {formatBrl(calcTotal)}
+                        Repasse: {formatBrl(calcTotal)}
                       </span>
                     </div>
+                    {calcCliente > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-500/20 pt-1.5 font-mono text-[11px]">
+                        <span className="text-slate-700 dark:text-slate-300">
+                          Cliente: {formatBrl(calcCliente)}
+                        </span>
+                        <span
+                          className={`font-bold ${
+                            calcLucro < 0
+                              ? 'text-red-700 dark:text-red-300'
+                              : 'text-emerald-800 dark:text-emerald-200'
+                          }`}
+                        >
+                          Lucro El Nathan: {formatBrl(calcLucro)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -1953,6 +2777,24 @@ export function FretesSection({
                     className={modalInputCls}
                   />
                 </div>
+                {closeMotId &&
+                  getPeriodDiasForDriver(closeMotId, closePeriod).some(
+                    (d) => (d.valorCliente || 0) > 0
+                  ) && (
+                    <div className="sm:col-span-2">
+                      <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#0B0F17] px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={closeAlsoLaunchReceita}
+                          onChange={(e) => setCloseAlsoLaunchReceita(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                        />
+                        <span>
+                          Lançar também a <strong>Receita do Cliente</strong> no módulo Financeiro
+                        </span>
+                      </label>
+                    </div>
+                  )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 dark:border-white/[0.07] pt-4">
@@ -1986,6 +2828,126 @@ export function FretesSection({
                     {closingBusy ? 'Lançando...' : 'Lançar no Financeiro'}
                   </button>
                 </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Edição de Faixa de Preços (Cliente / Repasse) */}
+      {editingTariffRow && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+          <div className="flex max-h-[92vh] w-full max-w-2xl flex-col rounded-xl border border-slate-200/90 dark:border-white/[0.09] bg-white dark:bg-[#0F1520] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/[0.07] px-6 py-4">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Editar Valores — {editingTariffRow.label}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {TABELA_OPERACAO_LABELS[editingTariffRow.tabelaOperacao]} · Ajuste o valor pago pelo cliente e o repasse do motorista.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingTariffRow(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.06] hover:text-slate-700 dark:hover:text-white"
+                aria-label="Fechar edição de tarifa"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveTariffRow} className="flex-1 space-y-4 overflow-y-auto p-6">
+              {tariffError && (
+                <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/50 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
+                  {tariffError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {(
+                  [
+                    { label: 'Van', cliKey: 'vanCliente', repKey: 'vanRepasse' },
+                    { label: 'HR', cliKey: 'hrCliente', repKey: 'hrRepasse' },
+                    { label: 'VUC', cliKey: 'vucCliente', repKey: 'vucRepasse' },
+                    { label: 'Médio', cliKey: 'medioCliente', repKey: 'medioRepasse' },
+                  ] as const
+                ).map((item) => {
+                  const cliVal = Number(tariffDraft[item.cliKey].replace(',', '.')) || 0;
+                  const repVal = Number(tariffDraft[item.repKey].replace(',', '.')) || 0;
+                  const diff = Math.round((cliVal - repVal) * 100) / 100;
+                  return (
+                    <div
+                      key={item.label}
+                      className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#0B0F17] p-4 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white">
+                          {item.label}
+                        </span>
+                        <span
+                          className={`font-mono text-xs font-bold ${
+                            diff < 0
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-emerald-700 dark:text-emerald-400'
+                          }`}
+                        >
+                          Lucro: {diff > 0 ? '+' : ''}
+                          {formatBrl(diff)}
+                        </span>
+                      </div>
+                      <div>
+                        <label className={modalLabelCls}>Cliente Paga (R$)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={tariffDraft[item.cliKey]}
+                          onChange={(e) =>
+                            setTariffDraft((prev) => ({
+                              ...prev,
+                              [item.cliKey]: e.target.value,
+                            }))
+                          }
+                          className={`${modalInputCls} font-mono`}
+                        />
+                      </div>
+                      <div>
+                        <label className={modalLabelCls}>Repasse Motorista (R$)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={tariffDraft[item.repKey]}
+                          onChange={(e) =>
+                            setTariffDraft((prev) => ({
+                              ...prev,
+                              [item.repKey]: e.target.value,
+                            }))
+                          }
+                          className={`${modalInputCls} font-mono`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 border-t border-slate-200/80 dark:border-white/[0.07] pt-4">
+                <button
+                  type="button"
+                  onClick={() => setEditingTariffRow(null)}
+                  className="rounded-lg border border-slate-300 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.08]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTariff}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white shadow-xs hover:bg-blue-500 disabled:opacity-50"
+                >
+                  {savingTariff ? 'Salvando...' : 'Salvar Faixa'}
+                </button>
               </div>
             </form>
           </div>

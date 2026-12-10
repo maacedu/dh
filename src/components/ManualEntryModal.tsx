@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Check, Search, Users, X } from 'lucide-react';
+import { AlertTriangle, Check, Loader2, Search, Users, X } from 'lucide-react';
 import type {
   CategoriaFinanceira,
   Motorista,
@@ -7,6 +7,8 @@ import type {
   SituacaoCadastral,
   StatusFinanceiro,
   StatusFrete,
+  TabelaOperacao,
+  TarifaTabela,
   TipoLancamento,
   TipoVeiculo,
   Veiculo,
@@ -17,14 +19,30 @@ import {
   createMotorista,
   createProprietario,
   createVeiculo,
-  updateMotorista,
+  syncProprietarioMotoristasBatch,
 } from '../lib/fleetService';
 import {
+  DECLINIO_PRESETS,
   DEFAULT_CATEGORIAS_FINANCEIRAS,
+  findMotoristaDuplicates,
+  findProprietarioDuplicates,
+  findVeiculoDuplicates,
+  formatBrl,
+  formatCepMask,
+  formatCpfMask,
+  formatPhoneMask,
+  formatPlateMask,
   getTodayIso,
+  isValidBrazilianCpf,
+  normalizeDigitsOnly,
   suggestSituacaoMotorista,
   suggestSituacaoVeiculo,
 } from '../lib/compliance';
+import {
+  calculateRoutePricing,
+  TABELA_OPERACAO_LABELS,
+  VEHICLE_PRICING_TYPES,
+} from '../lib/pricingTables';
 
 export type ManualModalMode =
   | 'motorista'
@@ -40,6 +58,7 @@ interface ManualEntryModalProps {
   motoristas: Motorista[];
   veiculos?: Veiculo[];
   categoriasFinanceiras?: CategoriaFinanceira[];
+  tarifasTabela?: TarifaTabela[];
   onClose: () => void;
   onCreated: (message: string) => void;
 }
@@ -56,6 +75,7 @@ export function ManualEntryModal({
   motoristas,
   veiculos = [],
   categoriasFinanceiras = [],
+  tarifasTabela = [],
   onClose,
   onCreated,
 }: ManualEntryModalProps) {
@@ -73,13 +93,23 @@ export function ManualEntryModal({
   const [motNome, setMotNome] = useState('');
   const [motCpf, setMotCpf] = useState('');
   const [motCnh, setMotCnh] = useState('');
-  const [motCategoria, setMotCategoria] = useState('');
-  const [motValidade, setMotValidade] = useState('');
   const [motTelefone, setMotTelefone] = useState('');
   const [motPlaca, setMotPlaca] = useState('');
+  const [motTipoVeiculo, setMotTipoVeiculo] = useState<TipoVeiculo>('');
   const [motRotaPadrao, setMotRotaPadrao] = useState('');
+  const [motKmPadrao, setMotKmPadrao] = useState('');
   const [motValorDiariaPadrao, setMotValorDiariaPadrao] = useState('');
   const [motPropId, setMotPropId] = useState('');
+  const [motChavePix, setMotChavePix] = useState('');
+  const [motBancoNome, setMotBancoNome] = useState('');
+  const [motPixTitular, setMotPixTitular] = useState('');
+  const [motCep, setMotCep] = useState('');
+  const [motEndereco, setMotEndereco] = useState('');
+  const [motCidadeUf, setMotCidadeUf] = useState('');
+  const [motEmergenciaNome, setMotEmergenciaNome] = useState('');
+  const [motEmergenciaTel, setMotEmergenciaTel] = useState('');
+  const [motMotivoDeclinio, setMotMotivoDeclinio] = useState('');
+  const [cepLoading, setCepLoading] = useState(false);
 
   // Veiculo state
   const [veiPlaca, setVeiPlaca] = useState('');
@@ -109,6 +139,9 @@ export function ManualEntryModal({
   const [freteOrigem, setFreteOrigem] = useState('');
   const [freteDestino, setFreteDestino] = useState('');
   const [freteDataSaida, setFreteDataSaida] = useState(getTodayIso());
+  const [freteTabela, setFreteTabela] = useState<TabelaOperacao>('padrao');
+  const [freteTipoVeiculo, setFreteTipoVeiculo] = useState<TipoVeiculo>('');
+  const [freteKm, setFreteKm] = useState('');
   const [freteValor, setFreteValor] = useState('');
   const [freteRepasse, setFreteRepasse] = useState('');
   const [freteStatus, setFreteStatus] = useState<StatusFrete>('agendado');
@@ -143,10 +176,89 @@ export function ManualEntryModal({
     return Array.from(names);
   }, [categoriasFinanceiras]);
 
+  function applyFreteAutoCalc(nextTabela: TabelaOperacao, nextKm: string, nextTipo: TipoVeiculo) {
+    const kmNum = Number(nextKm.replace(',', '.')) || 0;
+    if (!nextTipo || kmNum <= 0) return;
+    const pricing = calculateRoutePricing({
+      tabelaOperacao: nextTabela,
+      kmRodado: kmNum,
+      tipoVeiculo: nextTipo,
+      customRows: tarifasTabela,
+    });
+    if (pricing.matched) {
+      setFreteValor(String(pricing.valorCliente));
+      setFreteRepasse(String(pricing.valorRepasse));
+    }
+  }
+
+  const freteLivePricing = useMemo(() => {
+    const kmNum = Number(freteKm.replace(',', '.')) || 0;
+    return calculateRoutePricing({
+      tabelaOperacao: freteTabela,
+      kmRodado: kmNum,
+      tipoVeiculo: freteTipoVeiculo,
+      customRows: tarifasTabela,
+    });
+  }, [freteTabela, freteKm, freteTipoVeiculo, tarifasTabela]);
+
+  const duplicateWarnings = useMemo(() => {
+    if (mode === 'motorista') {
+      return findMotoristaDuplicates(
+        { cpf: motCpf, cnh: motCnh, telefone: motTelefone, placa: motPlaca },
+        motoristas
+      );
+    }
+    if (mode === 'veiculo') {
+      return findVeiculoDuplicates({ placa: veiPlaca, renavam: veiRenavam }, veiculos);
+    }
+    if (mode === 'proprietario') {
+      return findProprietarioDuplicates({ cpfCnpj: propCpfCnpj }, proprietarios);
+    }
+    return [];
+  }, [
+    mode,
+    motCpf,
+    motCnh,
+    motTelefone,
+    motPlaca,
+    motoristas,
+    veiPlaca,
+    veiRenavam,
+    veiculos,
+    propCpfCnpj,
+    proprietarios,
+  ]);
+
   function toggleProprietarioMotorista(motId: string) {
     setPropSelectedMotIds((prev) =>
       prev.includes(motId) ? prev.filter((id) => id !== motId) : [...prev, motId]
     );
+  }
+
+  async function handleLookupCep(rawCep?: string) {
+    const digits = normalizeDigitsOnly(rawCep ?? motCep);
+    if (digits.length !== 8) return;
+    setCepLoading(true);
+    try {
+      const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        erro?: boolean;
+        logradouro?: string;
+        bairro?: string;
+        localidade?: string;
+        uf?: string;
+      };
+      if (data.erro) return;
+      const logradouro = [data.logradouro, data.bairro].filter(Boolean).join(' - ');
+      const cidade = [data.localidade, data.uf].filter(Boolean).join('/');
+      if (logradouro) setMotEndereco((prev) => prev || logradouro);
+      if (cidade) setMotCidadeUf(cidade);
+    } catch {
+      // ignore offline CEP lookup failure
+    } finally {
+      setCepLoading(false);
+    }
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -169,12 +281,7 @@ export function ManualEntryModal({
           observacoes,
         });
 
-        for (const motId of propSelectedMotIds) {
-          const targetMot = motoristas.find((m) => m.id === motId);
-          if (targetMot) {
-            await updateMotorista(targetMot.id, targetMot, { proprietarioId: newPropId });
-          }
-        }
+        await syncProprietarioMotoristasBatch(newPropId, motoristas, propSelectedMotIds);
 
         const extraMsg =
           propSelectedMotIds.length > 0
@@ -187,12 +294,18 @@ export function ManualEntryModal({
           setSubmitting(false);
           return;
         }
+        const motCpfDigits = normalizeDigitsOnly(motCpf);
+        if (motCpfDigits.length > 0 && !isValidBrazilianCpf(motCpfDigits)) {
+          setError('CPF inválido. Confira os 11 dígitos ou deixe o campo em branco.');
+          setSubmitting(false);
+          return;
+        }
         const computedSituacao = suggestSituacaoMotorista({
           nomeCompleto: motNome,
           cpf: motCpf,
           cnh: motCnh,
-          categoriaCnh: motCategoria,
-          validadeCnh: motValidade,
+          categoriaCnh: '',
+          validadeCnh: '',
           telefone: motTelefone,
           situacaoCadastral: situacao,
         });
@@ -200,13 +313,24 @@ export function ManualEntryModal({
           nomeCompleto: motNome,
           cpf: motCpf,
           cnh: motCnh,
-          categoriaCnh: motCategoria,
-          validadeCnh: motValidade,
+          categoriaCnh: '',
+          validadeCnh: '',
           telefone: motTelefone,
           placa: motPlaca,
+          tipoVeiculo: motTipoVeiculo,
           rotaPadrao: motRotaPadrao,
+          kmPadrao: Number(motKmPadrao.replace(',', '.')) || 0,
           valorDiariaPadrao: Number(motValorDiariaPadrao.replace(',', '.')) || 0,
           proprietarioId: motPropId,
+          chavePix: motChavePix,
+          bancoNome: motBancoNome,
+          pixTitular: motPixTitular,
+          cep: motCep,
+          endereco: motEndereco,
+          cidadeUf: motCidadeUf,
+          contatoEmergenciaNome: motEmergenciaNome,
+          contatoEmergenciaTelefone: motEmergenciaTel,
+          motivoDeclinio: computedSituacao === 'declinio' ? motMotivoDeclinio : '',
           situacaoCadastral: computedSituacao,
           observacoes,
         });
@@ -271,6 +395,7 @@ export function ManualEntryModal({
         }
         const numericFrete = Number(freteValor.replace(',', '.')) || 0;
         const numericRepasse = Number(freteRepasse.replace(',', '.')) || 0;
+        const numericKm = Number(freteKm.replace(',', '.')) || 0;
         await createFrete(uid, {
           cliente: freteCliente,
           origem: freteOrigem,
@@ -282,6 +407,9 @@ export function ManualEntryModal({
           motoristaId: freteMotId,
           veiculoId: freteVeiId,
           status: freteStatus,
+          tabelaOperacao: freteTabela,
+          ...(numericKm > 0 ? { kmRodado: numericKm } : {}),
+          ...(freteTipoVeiculo ? { tipoVeiculo: freteTipoVeiculo } : {}),
           observacoes,
         });
         onCreated(`Frete para "${freteCliente.trim()}" cadastrado com sucesso.`);
@@ -445,119 +573,288 @@ export function ManualEntryModal({
           )}
 
           {mode === 'motorista' && (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <label className={labelCls}>Nome Completo *</label>
-                <input
-                  type="text"
-                  value={motNome}
-                  onChange={(e) => setMotNome(e.target.value)}
-                  className={inputCls}
-                  required
-                />
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Nome Completo *</label>
+                  <input
+                    type="text"
+                    value={motNome}
+                    onChange={(e) => setMotNome(e.target.value)}
+                    className={inputCls}
+                    required
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Tipo de Veículo</label>
+                  <select
+                    value={motTipoVeiculo}
+                    onChange={(e) => setMotTipoVeiculo(e.target.value as TipoVeiculo)}
+                    className={inputCls}
+                  >
+                    <option value="">Sem categoria</option>
+                    <option value="Van">Van</option>
+                    <option value="HR">HR</option>
+                    <option value="VUC">VUC</option>
+                    <option value="Médio">Médio</option>
+                  </select>
+                </div>
+                <div>
+                  <label className={labelCls}>CPF</label>
+                  <input
+                    type="text"
+                    value={motCpf}
+                    onChange={(e) => setMotCpf(formatCpfMask(e.target.value))}
+                    placeholder="000.000.000-00"
+                    className={`${inputCls} font-mono`}
+                  />
+                  {normalizeDigitsOnly(motCpf).length === 11 && (
+                    <p
+                      className={`mt-1 text-[11px] font-medium ${
+                        isValidBrazilianCpf(motCpf)
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {isValidBrazilianCpf(motCpf) ? 'CPF válido' : 'CPF inválido — verifique os dígitos'}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className={labelCls}>Nº da CNH</label>
+                  <input
+                    type="text"
+                    value={motCnh}
+                    onChange={(e) => setMotCnh(normalizeDigitsOnly(e.target.value).slice(0, 15))}
+                    placeholder="Somente números"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Telefone / WhatsApp</label>
+                  <input
+                    type="tel"
+                    value={motTelefone}
+                    onChange={(e) => setMotTelefone(formatPhoneMask(e.target.value))}
+                    placeholder="(11) 90000-0000"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Placa do Veículo</label>
+                  <input
+                    type="text"
+                    list="manual-mot-placas"
+                    value={motPlaca}
+                    onChange={(e) => setMotPlaca(formatPlateMask(e.target.value))}
+                    placeholder="ABC1D23 (opcional)"
+                    className={`${inputCls} font-mono uppercase`}
+                  />
+                  <datalist id="manual-mot-placas">
+                    {veiculos.map((v) => (
+                      <option key={v.id} value={v.placa}>
+                        {v.modelo ? `${v.placa} · ${v.modelo}` : v.placa}
+                      </option>
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className={labelCls}>Rota Padrão (Opcional)</label>
+                  <input
+                    type="text"
+                    value={motRotaPadrao}
+                    onChange={(e) => setMotRotaPadrao(e.target.value)}
+                    placeholder="Ex.: DHL Cajamar · Grande SP"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>KM Padrão do Motorista</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={motKmPadrao}
+                    onChange={(e) => setMotKmPadrao(e.target.value)}
+                    placeholder="Ex.: 45"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Diária Padrão (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={motValorDiariaPadrao}
+                    onChange={(e) => setMotValorDiariaPadrao(e.target.value)}
+                    placeholder="0,00"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Proprietário Vinculado</label>
+                  <select
+                    value={motPropId}
+                    onChange={(e) => setMotPropId(e.target.value)}
+                    className={inputCls}
+                  >
+                    <option value="">Sem vínculo (ou selecionar)</option>
+                    {proprietarios.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.nomeCompleto}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-              <div>
-                <label className={labelCls}>CPF</label>
-                <input
-                  type="text"
-                  value={motCpf}
-                  onChange={(e) => setMotCpf(e.target.value)}
-                  placeholder="000.000.000-00"
-                  className={`${inputCls} font-mono`}
-                />
+
+              {/* Dados Bancários / PIX */}
+              <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#0B0F17] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-white">
+                    Dados Bancários / Chave PIX
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {motCpf && (
+                      <button
+                        type="button"
+                        onClick={() => setMotChavePix(motCpf)}
+                        className="rounded border border-slate-300 dark:border-white/[0.1] bg-white dark:bg-[#0F1520] px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                      >
+                        Usar CPF
+                      </button>
+                    )}
+                    {motTelefone && (
+                      <button
+                        type="button"
+                        onClick={() => setMotChavePix(motTelefone)}
+                        className="rounded border border-slate-300 dark:border-white/[0.1] bg-white dark:bg-[#0F1520] px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                      >
+                        Usar Celular
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className={labelCls}>Chave PIX</label>
+                    <input
+                      type="text"
+                      value={motChavePix}
+                      onChange={(e) => setMotChavePix(e.target.value)}
+                      placeholder="CPF, celular, e-mail ou aleatória"
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Banco</label>
+                    <input
+                      type="text"
+                      value={motBancoNome}
+                      onChange={(e) => setMotBancoNome(e.target.value)}
+                      placeholder="Ex.: Nubank, Itaú, Bradesco"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <label className={labelCls}>Titular da Conta</label>
+                      {motNome && (
+                        <button
+                          type="button"
+                          onClick={() => setMotPixTitular(motNome)}
+                          className="mb-1 text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          Mesmo nome
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={motPixTitular}
+                      onChange={(e) => setMotPixTitular(e.target.value)}
+                      placeholder="Nome do titular"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className={labelCls}>Nº da CNH</label>
-                <input
-                  type="text"
-                  value={motCnh}
-                  onChange={(e) => setMotCnh(e.target.value)}
-                  className={`${inputCls} font-mono`}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Categoria CNH</label>
-                <input
-                  type="text"
-                  value={motCategoria}
-                  onChange={(e) => setMotCategoria(e.target.value)}
-                  placeholder="B, C, D, E, AD..."
-                  className={`${inputCls} font-mono uppercase`}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Validade da CNH</label>
-                <input
-                  type="date"
-                  value={motValidade}
-                  onChange={(e) => setMotValidade(e.target.value)}
-                  className={`${inputCls} font-mono`}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Telefone</label>
-                <input
-                  type="text"
-                  value={motTelefone}
-                  onChange={(e) => setMotTelefone(e.target.value)}
-                  placeholder="(11) 90000-0000"
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Placa do Veículo</label>
-                <input
-                  type="text"
-                  list="manual-mot-placas"
-                  value={motPlaca}
-                  onChange={(e) => setMotPlaca(e.target.value.toUpperCase())}
-                  placeholder="ABC1D23 (opcional)"
-                  className={`${inputCls} font-mono uppercase`}
-                />
-                <datalist id="manual-mot-placas">
-                  {veiculos.map((v) => (
-                    <option key={v.id} value={v.placa}>
-                      {v.modelo ? `${v.placa} · ${v.modelo}` : v.placa}
-                    </option>
-                  ))}
-                </datalist>
-              </div>
-              <div>
-                <label className={labelCls}>Rota Padrão (Opcional)</label>
-                <input
-                  type="text"
-                  value={motRotaPadrao}
-                  onChange={(e) => setMotRotaPadrao(e.target.value)}
-                  placeholder="Ex.: DHL Cajamar · Grande SP"
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Diária Padrão (R$)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={motValorDiariaPadrao}
-                  onChange={(e) => setMotValorDiariaPadrao(e.target.value)}
-                  placeholder="0,00"
-                  className={`${inputCls} font-mono`}
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className={labelCls}>Proprietário Vinculado</label>
-                <select
-                  value={motPropId}
-                  onChange={(e) => setMotPropId(e.target.value)}
-                  className={inputCls}
-                >
-                  <option value="">Sem vínculo (ou selecionar)</option>
-                  {proprietarios.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.nomeCompleto}
-                    </option>
-                  ))}
-                </select>
+
+              {/* Endereço e Contato de Emergência */}
+              <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#0B0F17] p-4 space-y-3">
+                <p className="text-xs font-semibold text-slate-800 dark:text-white">
+                  Endereço & Contato de Emergência
+                </p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className={labelCls}>CEP</label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={motCep}
+                        onChange={(e) => {
+                          const masked = formatCepMask(e.target.value);
+                          setMotCep(masked);
+                          if (normalizeDigitsOnly(masked).length === 8) {
+                            void handleLookupCep(masked);
+                          }
+                        }}
+                        placeholder="00000-000"
+                        className={`${inputCls} font-mono`}
+                      />
+                      <button
+                        type="button"
+                        disabled={cepLoading || normalizeDigitsOnly(motCep).length !== 8}
+                        onClick={() => void handleLookupCep()}
+                        className="rounded-lg border border-slate-300 dark:border-white/[0.1] bg-white dark:bg-[#0F1520] px-2.5 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-45 whitespace-nowrap"
+                        title="Buscar CEP"
+                      >
+                        {cepLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Buscar'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className={labelCls}>Endereço Completo</label>
+                    <input
+                      type="text"
+                      value={motEndereco}
+                      onChange={(e) => setMotEndereco(e.target.value)}
+                      placeholder="Rua, número, bairro"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Cidade / UF</label>
+                    <input
+                      type="text"
+                      value={motCidadeUf}
+                      onChange={(e) => setMotCidadeUf(e.target.value)}
+                      placeholder="Ex.: Guarulhos/SP"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Contato de Emergência</label>
+                    <input
+                      type="text"
+                      value={motEmergenciaNome}
+                      onChange={(e) => setMotEmergenciaNome(e.target.value)}
+                      placeholder="Nome (ex.: esposa, pai)"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Tel. de Emergência</label>
+                    <input
+                      type="tel"
+                      value={motEmergenciaTel}
+                      onChange={(e) => setMotEmergenciaTel(formatPhoneMask(e.target.value))}
+                      placeholder="(11) 90000-0000"
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -835,6 +1132,24 @@ export function ManualEntryModal({
                 />
               </div>
               <div>
+                <label className={labelCls}>Tabela de Operação</label>
+                <select
+                  value={freteTabela}
+                  onChange={(e) => {
+                    const nextTabela = e.target.value as TabelaOperacao;
+                    setFreteTabela(nextTabela);
+                    applyFreteAutoCalc(nextTabela, freteKm, freteTipoVeiculo);
+                  }}
+                  className={inputCls}
+                >
+                  {(Object.keys(TABELA_OPERACAO_LABELS) as TabelaOperacao[]).map((tb) => (
+                    <option key={tb} value={tb}>
+                      {TABELA_OPERACAO_LABELS[tb]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <label className={labelCls}>Data de Saída</label>
                 <input
                   type="date"
@@ -844,21 +1159,79 @@ export function ManualEntryModal({
                 />
               </div>
               <div>
-                <label className={labelCls}>Status</label>
+                <label className={labelCls}>Tipo de Veículo (Tabela KM)</label>
                 <select
-                  value={freteStatus}
-                  onChange={(e) => setFreteStatus(e.target.value as StatusFrete)}
+                  value={freteTipoVeiculo}
+                  onChange={(e) => {
+                    const nextTipo = e.target.value as TipoVeiculo;
+                    setFreteTipoVeiculo(nextTipo);
+                    applyFreteAutoCalc(freteTabela, freteKm, nextTipo);
+                  }}
                   className={inputCls}
                 >
-                  <option value="agendado">Agendado</option>
-                  <option value="em_transito">Em Trânsito</option>
-                  <option value="entregue">Entregue</option>
-                  <option value="faturado">Faturado</option>
-                  <option value="cancelado">Cancelado</option>
+                  <option value="">Selecionar categoria...</option>
+                  {VEHICLE_PRICING_TYPES.map((tp) => (
+                    <option key={tp} value={tp}>
+                      {tp}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
-                <label className={labelCls}>Valor Frete (R$)</label>
+                <label className={labelCls}>KM Final da Rota</label>
+                <input
+                  type="number"
+                  step="1"
+                  min="0"
+                  value={freteKm}
+                  onChange={(e) => {
+                    const nextKm = e.target.value;
+                    setFreteKm(nextKm);
+                    applyFreteAutoCalc(freteTabela, nextKm, freteTipoVeiculo);
+                  }}
+                  placeholder="Ex.: 45"
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+
+              {/* Cálculo automático Cliente / Repasse / Lucro */}
+              {(() => {
+                const vCli = Number(freteValor.replace(',', '.')) || 0;
+                const vRep = Number(freteRepasse.replace(',', '.')) || 0;
+                const lucroCalc = Math.round((vCli - vRep) * 100) / 100;
+                const margem = vCli > 0 ? Math.round((lucroCalc / vCli) * 1000) / 10 : 0;
+                if (!freteLivePricing.matched && vCli === 0 && vRep === 0) return null;
+                return (
+                  <div
+                    className={`sm:col-span-2 rounded-xl border px-4 py-3 text-xs ${
+                      lucroCalc < 0
+                        ? 'border-red-500/35 bg-red-500/10 text-red-800 dark:text-red-300'
+                        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold">
+                          {freteLivePricing.matched
+                            ? `Faixa ${freteLivePricing.faixaLabel} · ${freteTipoVeiculo}`
+                            : 'Resumo Financeiro da Viagem'}
+                        </span>
+                        {freteLivePricing.vanWithoutRepasse && (
+                          <span className="ml-2 text-[11px] opacity-85">
+                            (Configure o repasse de Van na aba Tabela de Preços)
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono font-bold">
+                        Lucro El Nathan: {formatBrl(lucroCalc)} ({margem}%)
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div>
+                <label className={labelCls}>Valor Frete / Cliente (R$)</label>
                 <input
                   type="number"
                   step="0.01"
@@ -870,7 +1243,7 @@ export function ManualEntryModal({
                 />
               </div>
               <div>
-                <label className={labelCls}>Valor Repasse (R$)</label>
+                <label className={labelCls}>Repasse Motorista (R$)</label>
                 <input
                   type="number"
                   step="0.01"
@@ -880,6 +1253,70 @@ export function ManualEntryModal({
                   placeholder="0,00"
                   className={`${inputCls} font-mono`}
                 />
+              </div>
+              <div>
+                <label className={labelCls}>Motorista</label>
+                <select
+                  value={freteMotId}
+                  onChange={(e) => {
+                    const motId = e.target.value;
+                    setFreteMotId(motId);
+                    const mot = motoristas.find((m) => m.id === motId);
+                    if (mot) {
+                      if (mot.proprietarioId && !fretePropId) setFretePropId(mot.proprietarioId);
+                      const nextKm =
+                        !freteKm && mot.kmPadrao && mot.kmPadrao > 0
+                          ? String(mot.kmPadrao)
+                          : freteKm;
+                      if (!freteKm && mot.kmPadrao && mot.kmPadrao > 0) {
+                        setFreteKm(nextKm);
+                      }
+                      const linkedVei = veiculos.find((v) => v.motoristaId === mot.id);
+                      if (linkedVei) {
+                        setFreteVeiId(linkedVei.id);
+                      }
+                      const resolvedTipo: TipoVeiculo =
+                        linkedVei?.tipoVeiculo || mot.tipoVeiculo || '';
+                      if (resolvedTipo) {
+                        setFreteTipoVeiculo(resolvedTipo);
+                        applyFreteAutoCalc(freteTabela, nextKm, resolvedTipo);
+                      } else if (freteTipoVeiculo && nextKm) {
+                        applyFreteAutoCalc(freteTabela, nextKm, freteTipoVeiculo);
+                      }
+                    }
+                  }}
+                  className={inputCls}
+                >
+                  <option value="">Selecionar motorista...</option>
+                  {motoristas.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.nomeCompleto}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>Veículo</label>
+                <select
+                  value={freteVeiId}
+                  onChange={(e) => {
+                    const veiId = e.target.value;
+                    setFreteVeiId(veiId);
+                    const vei = veiculos.find((v) => v.id === veiId);
+                    if (vei?.tipoVeiculo) {
+                      setFreteTipoVeiculo(vei.tipoVeiculo);
+                      applyFreteAutoCalc(freteTabela, freteKm, vei.tipoVeiculo);
+                    }
+                  }}
+                  className={inputCls}
+                >
+                  <option value="">Selecionar veículo...</option>
+                  {veiculos.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.placa} {v.tipoVeiculo ? `(${v.tipoVeiculo})` : ''} {v.modelo ? `· ${v.modelo}` : ''}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className={labelCls}>Proprietário</label>
@@ -897,33 +1334,17 @@ export function ManualEntryModal({
                 </select>
               </div>
               <div>
-                <label className={labelCls}>Motorista</label>
+                <label className={labelCls}>Status</label>
                 <select
-                  value={freteMotId}
-                  onChange={(e) => setFreteMotId(e.target.value)}
+                  value={freteStatus}
+                  onChange={(e) => setFreteStatus(e.target.value as StatusFrete)}
                   className={inputCls}
                 >
-                  <option value="">Selecionar motorista...</option>
-                  {motoristas.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.nomeCompleto}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="sm:col-span-2">
-                <label className={labelCls}>Veículo</label>
-                <select
-                  value={freteVeiId}
-                  onChange={(e) => setFreteVeiId(e.target.value)}
-                  className={inputCls}
-                >
-                  <option value="">Selecionar veículo...</option>
-                  {veiculos.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.placa} {v.modelo ? `· ${v.modelo}` : ''}
-                    </option>
-                  ))}
+                  <option value="agendado">Agendado</option>
+                  <option value="em_transito">Em Trânsito</option>
+                  <option value="entregue">Entregue</option>
+                  <option value="faturado">Faturado</option>
+                  <option value="cancelado">Cancelado</option>
                 </select>
               </div>
             </div>
@@ -940,6 +1361,7 @@ export function ManualEntryModal({
                 >
                   <option value="em_analise">Em Análise</option>
                   <option value="aprovado">Aprovado</option>
+                  <option value="declinio">Declínio</option>
                   <option value="pendente">Em Revisão</option>
                   <option value="documentacao_vencida">Documentação Vencida</option>
                 </select>
@@ -956,6 +1378,54 @@ export function ManualEntryModal({
               />
             </div>
           </div>
+
+          {mode === 'motorista' && situacao === 'declinio' && (
+            <div className="space-y-2 rounded-xl border border-red-300/80 dark:border-red-800/70 bg-red-50/75 dark:bg-red-950/30 p-3.5">
+              <label className="block text-xs font-semibold text-red-800 dark:text-red-200">
+                Motivo do Declínio
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {DECLINIO_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setMotMotivoDeclinio(preset)}
+                    className={`rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                      motMotivoDeclinio === preset
+                        ? 'border-red-600 bg-red-600 text-white'
+                        : 'border-red-200 dark:border-red-800/60 bg-white dark:bg-[#0F1520] text-red-800 dark:text-red-200 hover:bg-red-100/60 dark:hover:bg-red-950/50'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={motMotivoDeclinio}
+                onChange={(e) => setMotMotivoDeclinio(e.target.value)}
+                placeholder="Descreva o motivo do declínio..."
+                className={inputCls}
+              />
+            </div>
+          )}
+
+          {duplicateWarnings.length > 0 && (
+            <div className="flex items-start gap-2 rounded-lg border border-red-300/80 dark:border-red-800/70 bg-red-50/90 dark:bg-red-950/40 px-3.5 py-2.5 text-xs text-red-800 dark:text-red-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+              <div>
+                <p className="font-semibold">Possível cadastro duplicado detectado:</p>
+                <ul className="mt-0.5 list-disc pl-4 text-[11px]">
+                  {duplicateWarnings.map((dup, idx) => (
+                    <li key={`${dup.field}-${dup.existingId}-${idx}`}>
+                      <strong>{dup.field}</strong> já cadastrado em{' '}
+                      <span className="font-medium">{dup.existingLabel}</span>.
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-3 border-t border-slate-200/80 dark:border-white/[0.07] pt-4">
             <button

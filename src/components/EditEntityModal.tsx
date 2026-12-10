@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Check, Search, Trash2, Users, X } from 'lucide-react';
+import { AlertTriangle, Check, Loader2, Search, Trash2, Users, X } from 'lucide-react';
 import type {
   Motorista,
   Proprietario,
@@ -8,13 +8,23 @@ import type {
   Veiculo,
 } from '../types/fleet';
 import {
+  DECLINIO_PRESETS,
   evaluateDateStatus,
+  findMotoristaDuplicates,
+  findProprietarioDuplicates,
+  findVeiculoDuplicates,
+  formatCepMask,
+  formatCpfMask,
   formatIsoDateTimePtBr,
+  formatPhoneMask,
+  formatPlateMask,
+  isValidBrazilianCpf,
+  normalizeDigitsOnly,
   SITUACAO_LABELS,
-  suggestSituacaoMotorista,
   suggestSituacaoVeiculo,
 } from '../lib/compliance';
 import {
+  syncProprietarioMotoristasBatch,
   updateMotorista,
   updateProprietario,
   updateVeiculo,
@@ -42,6 +52,7 @@ const labelCls = 'mb-1.5 block text-xs font-medium text-slate-700 dark:text-slat
 
 const SITUACAO_KEYS: SituacaoCadastral[] = [
   'aprovado',
+  'declinio',
   'em_analise',
   'pendente',
   'documentacao_vencida',
@@ -71,21 +82,36 @@ export function EditEntityModal({
   const [motNome, setMotNome] = useState(initMot?.nomeCompleto ?? '');
   const [motCpf, setMotCpf] = useState(initMot?.cpf ?? '');
   const [motCnh, setMotCnh] = useState(initMot?.cnh ?? '');
-  const [motCategoria, setMotCategoria] = useState(initMot?.categoriaCnh ?? '');
-  const [motValidade, setMotValidade] = useState(initMot?.validadeCnh ?? '');
   const [motTelefone, setMotTelefone] = useState(initMot?.telefone ?? '');
   const [motPlaca, setMotPlaca] = useState(() => {
     if (!initMot) return '';
     if (initMot.placa) return initMot.placa;
     return veiculos.find((v) => v.motoristaId === initMot.id)?.placa ?? '';
   });
+  const [motTipoVeiculo, setMotTipoVeiculo] = useState<TipoVeiculo>(() => {
+    if (!initMot) return '';
+    return initMot.tipoVeiculo ?? '';
+  });
   const [motRotaPadrao, setMotRotaPadrao] = useState(initMot?.rotaPadrao ?? '');
+  const [motKmPadrao, setMotKmPadrao] = useState(
+    initMot?.kmPadrao ? String(initMot.kmPadrao) : ''
+  );
   const [motValorDiariaPadrao, setMotValorDiariaPadrao] = useState(
     initMot?.valorDiariaPadrao ? String(initMot.valorDiariaPadrao) : ''
   );
   const [motPropId, setMotPropId] = useState(
     initMot && propIdsSet.has(initMot.proprietarioId) ? initMot.proprietarioId : ''
   );
+  const [motChavePix, setMotChavePix] = useState(initMot?.chavePix ?? '');
+  const [motBancoNome, setMotBancoNome] = useState(initMot?.bancoNome ?? '');
+  const [motPixTitular, setMotPixTitular] = useState(initMot?.pixTitular ?? '');
+  const [motCep, setMotCep] = useState(initMot?.cep ?? '');
+  const [motEndereco, setMotEndereco] = useState(initMot?.endereco ?? '');
+  const [motCidadeUf, setMotCidadeUf] = useState(initMot?.cidadeUf ?? '');
+  const [motEmergenciaNome, setMotEmergenciaNome] = useState(initMot?.contatoEmergenciaNome ?? '');
+  const [motEmergenciaTel, setMotEmergenciaTel] = useState(initMot?.contatoEmergenciaTelefone ?? '');
+  const [motMotivoDeclinio, setMotMotivoDeclinio] = useState(initMot?.motivoDeclinio ?? '');
+  const [cepLoading, setCepLoading] = useState(false);
 
   // Veiculo fields
   const initVei = entity.type === 'veiculo' ? entity.data : null;
@@ -128,23 +154,44 @@ export function EditEntityModal({
     );
   }, [motoristas, motPickerSearch]);
 
+  const duplicateWarnings = useMemo(() => {
+    if (entity.type === 'motorista') {
+      return findMotoristaDuplicates(
+        { cpf: motCpf, cnh: motCnh, telefone: motTelefone, placa: motPlaca },
+        motoristas,
+        entity.data.id
+      );
+    }
+    if (entity.type === 'veiculo') {
+      return findVeiculoDuplicates(
+        { placa: veiPlaca, renavam: veiRenavam },
+        veiculos,
+        entity.data.id
+      );
+    }
+    return findProprietarioDuplicates(
+      { cpfCnpj: propCpfCnpj },
+      proprietarios,
+      entity.data.id
+    );
+  }, [
+    entity,
+    motCpf,
+    motCnh,
+    motTelefone,
+    motPlaca,
+    motoristas,
+    veiPlaca,
+    veiRenavam,
+    veiculos,
+    propCpfCnpj,
+    proprietarios,
+  ]);
+
   function toggleProprietarioMotorista(motId: string) {
     setPropSelectedMotIds((prev) =>
       prev.includes(motId) ? prev.filter((id) => id !== motId) : [...prev, motId]
     );
-  }
-
-  function applySuggestedMotStatus() {
-    const suggested = suggestSituacaoMotorista({
-      nomeCompleto: motNome,
-      cpf: motCpf,
-      cnh: motCnh,
-      categoriaCnh: motCategoria,
-      validadeCnh: motValidade,
-      telefone: motTelefone,
-      situacaoCadastral: 'aprovado',
-    });
-    setSituacao(suggested);
   }
 
   function applySuggestedVeiStatus() {
@@ -162,6 +209,32 @@ export function EditEntityModal({
     setSituacao(suggested);
   }
 
+  async function handleLookupCep(rawCep?: string) {
+    const digits = normalizeDigitsOnly(rawCep ?? motCep);
+    if (digits.length !== 8) return;
+    setCepLoading(true);
+    try {
+      const res = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        erro?: boolean;
+        logradouro?: string;
+        bairro?: string;
+        localidade?: string;
+        uf?: string;
+      };
+      if (data.erro) return;
+      const logradouro = [data.logradouro, data.bairro].filter(Boolean).join(' - ');
+      const cidade = [data.localidade, data.uf].filter(Boolean).join('/');
+      if (logradouro) setMotEndereco((prev) => prev || logradouro);
+      if (cidade) setMotCidadeUf(cidade);
+    } catch {
+      // ignore offline CEP lookup failure
+    } finally {
+      setCepLoading(false);
+    }
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError('');
@@ -174,18 +247,33 @@ export function EditEntityModal({
           setSubmitting(false);
           return;
         }
+        const cpfDigits = normalizeDigitsOnly(motCpf);
+        if (cpfDigits.length > 0 && !isValidBrazilianCpf(cpfDigits)) {
+          setError('CPF inválido. Confira os 11 dígitos ou deixe o campo em branco.');
+          setSubmitting(false);
+          return;
+        }
         const safePropId = motPropId && propIdsSet.has(motPropId) ? motPropId : '';
         await updateMotorista(entity.data.id, entity.data, {
           nomeCompleto: motNome,
           cpf: motCpf,
           cnh: motCnh,
-          categoriaCnh: motCategoria,
-          validadeCnh: motValidade,
           telefone: motTelefone,
           placa: motPlaca,
+          tipoVeiculo: motTipoVeiculo,
           rotaPadrao: motRotaPadrao,
+          kmPadrao: Number(motKmPadrao.replace(',', '.')) || 0,
           valorDiariaPadrao: Number(motValorDiariaPadrao.replace(',', '.')) || 0,
           proprietarioId: safePropId,
+          chavePix: motChavePix,
+          bancoNome: motBancoNome,
+          pixTitular: motPixTitular,
+          cep: motCep,
+          endereco: motEndereco,
+          cidadeUf: motCidadeUf,
+          contatoEmergenciaNome: motEmergenciaNome,
+          contatoEmergenciaTelefone: motEmergenciaTel,
+          motivoDeclinio: situacao === 'declinio' ? motMotivoDeclinio : '',
           situacaoCadastral: situacao,
           observacoes,
         });
@@ -226,16 +314,11 @@ export function EditEntityModal({
           observacoes,
         });
 
-        const ownerId = entity.data.id;
-        for (const m of motoristas) {
-          const shouldBeLinked = propSelectedMotIds.includes(m.id);
-          const isCurrentlyLinked = m.proprietarioId === ownerId;
-          if (shouldBeLinked && !isCurrentlyLinked) {
-            await updateMotorista(m.id, m, { proprietarioId: ownerId });
-          } else if (!shouldBeLinked && isCurrentlyLinked) {
-            await updateMotorista(m.id, m, { proprietarioId: '' });
-          }
-        }
+        await syncProprietarioMotoristasBatch(
+          entity.data.id,
+          motoristas,
+          propSelectedMotIds
+        );
         onSaved(`Cadastro do proprietário "${propNome.trim()}" atualizado.`);
       }
       onClose();
@@ -252,7 +335,6 @@ export function EditEntityModal({
     proprietario: 'Editar Proprietário e Vínculos',
   };
 
-  const cnhStatus = entity.type === 'motorista' ? evaluateDateStatus(motValidade) : null;
   const crlvStatus = entity.type === 'veiculo' ? evaluateDateStatus(veiValidadeCrlv) : null;
 
   return (
@@ -285,15 +367,6 @@ export function EditEntityModal({
               <label className="text-xs font-semibold text-slate-800 dark:text-white">
                 Situação Cadastral / Status
               </label>
-              {entity.type === 'motorista' && (
-                <button
-                  type="button"
-                  onClick={applySuggestedMotStatus}
-                  className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline"
-                >
-                  Calcular automático pela CNH
-                </button>
-              )}
               {entity.type === 'veiculo' && (
                 <button
                   type="button"
@@ -304,13 +377,13 @@ export function EditEntityModal({
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
               {SITUACAO_KEYS.map((st) => {
                 const active = situacao === st;
                 const activeTone =
                   st === 'aprovado'
                     ? 'border-emerald-600 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300'
-                    : st === 'documentacao_vencida'
+                    : st === 'declinio' || st === 'documentacao_vencida'
                       ? 'border-red-600 bg-red-600/15 text-red-700 dark:text-red-300'
                       : st === 'pendente'
                         ? 'border-slate-500 dark:border-white/80 bg-slate-200/70 dark:bg-white/10 text-slate-900 dark:text-white'
@@ -331,6 +404,36 @@ export function EditEntityModal({
                 );
               })}
             </div>
+            {entity.type === 'motorista' && situacao === 'declinio' && (
+              <div className="space-y-2 border-t border-slate-200/80 dark:border-white/[0.08] pt-3">
+                <label className="block text-xs font-semibold text-red-700 dark:text-red-300">
+                  Motivo do Declínio
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {DECLINIO_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setMotMotivoDeclinio(preset)}
+                      className={`rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                        motMotivoDeclinio === preset
+                          ? 'border-red-600 bg-red-600 text-white'
+                          : 'border-red-200 dark:border-red-800/60 bg-white dark:bg-[#0F1520] text-red-800 dark:text-red-200 hover:bg-red-100/60 dark:hover:bg-red-950/50'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={motMotivoDeclinio}
+                  onChange={(e) => setMotMotivoDeclinio(e.target.value)}
+                  placeholder="Descreva o motivo do declínio..."
+                  className={inputCls}
+                />
+              </div>
+            )}
             {entity.type === 'motorista' && entity.data.statusAtualizadoEm && (
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 Última alteração de status:{' '}
@@ -342,129 +445,287 @@ export function EditEntityModal({
           </div>
 
           {entity.type === 'motorista' && (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <label className={labelCls}>Nome Completo *</label>
-                <input
-                  type="text"
-                  value={motNome}
-                  onChange={(e) => setMotNome(e.target.value)}
-                  className={inputCls}
-                  required
-                />
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Nome Completo *</label>
+                  <input
+                    type="text"
+                    value={motNome}
+                    onChange={(e) => setMotNome(e.target.value)}
+                    className={inputCls}
+                    required
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Tipo de Veículo</label>
+                  <select
+                    value={motTipoVeiculo}
+                    onChange={(e) => setMotTipoVeiculo(e.target.value as TipoVeiculo)}
+                    className={inputCls}
+                  >
+                    <option value="">Sem categoria</option>
+                    <option value="Van">Van</option>
+                    <option value="HR">HR</option>
+                    <option value="VUC">VUC</option>
+                    <option value="Médio">Médio</option>
+                  </select>
+                </div>
+                <div>
+                  <label className={labelCls}>CPF</label>
+                  <input
+                    type="text"
+                    value={motCpf}
+                    onChange={(e) => setMotCpf(formatCpfMask(e.target.value))}
+                    placeholder="000.000.000-00"
+                    className={`${inputCls} font-mono`}
+                  />
+                  {normalizeDigitsOnly(motCpf).length === 11 && (
+                    <p
+                      className={`mt-1 text-[11px] font-medium ${
+                        isValidBrazilianCpf(motCpf)
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {isValidBrazilianCpf(motCpf) ? 'CPF válido' : 'CPF inválido — verifique os dígitos'}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className={labelCls}>Nº da CNH</label>
+                  <input
+                    type="text"
+                    value={motCnh}
+                    onChange={(e) => setMotCnh(normalizeDigitsOnly(e.target.value).slice(0, 15))}
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Telefone / WhatsApp</label>
+                  <input
+                    type="tel"
+                    value={motTelefone}
+                    onChange={(e) => setMotTelefone(formatPhoneMask(e.target.value))}
+                    placeholder="(11) 90000-0000"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Placa do Veículo</label>
+                  <input
+                    type="text"
+                    list="edit-mot-placas"
+                    value={motPlaca}
+                    onChange={(e) => setMotPlaca(formatPlateMask(e.target.value))}
+                    placeholder="ABC1D23 (opcional)"
+                    className={`${inputCls} font-mono uppercase`}
+                  />
+                  <datalist id="edit-mot-placas">
+                    {veiculos.map((v) => (
+                      <option key={v.id} value={v.placa}>
+                        {v.modelo ? `${v.placa} · ${v.modelo}` : v.placa}
+                      </option>
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className={labelCls}>Rota Padrão (Opcional)</label>
+                  <input
+                    type="text"
+                    value={motRotaPadrao}
+                    onChange={(e) => setMotRotaPadrao(e.target.value)}
+                    placeholder="Ex.: DHL Cajamar · Grande SP"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>KM Padrão do Motorista</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={motKmPadrao}
+                    onChange={(e) => setMotKmPadrao(e.target.value)}
+                    placeholder="Ex.: 45"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Diária Padrão (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={motValorDiariaPadrao}
+                    onChange={(e) => setMotValorDiariaPadrao(e.target.value)}
+                    placeholder="0,00"
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <label className={labelCls}>Proprietário Vinculado</label>
+                  <select
+                    value={motPropId}
+                    onChange={(e) => setMotPropId(e.target.value)}
+                    className={inputCls}
+                  >
+                    <option value="">Sem vínculo</option>
+                    {proprietarios.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.nomeCompleto}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-              <div>
-                <label className={labelCls}>CPF</label>
-                <input
-                  type="text"
-                  value={motCpf}
-                  onChange={(e) => setMotCpf(e.target.value)}
-                  placeholder="000.000.000-00"
-                  className={`${inputCls} font-mono`}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Nº da CNH</label>
-                <input
-                  type="text"
-                  value={motCnh}
-                  onChange={(e) => setMotCnh(e.target.value)}
-                  className={`${inputCls} font-mono`}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Categoria CNH</label>
-                <input
-                  type="text"
-                  value={motCategoria}
-                  onChange={(e) => setMotCategoria(e.target.value)}
-                  placeholder="B, C, D, E, AD..."
-                  className={`${inputCls} font-mono uppercase`}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Validade da CNH</label>
-                <input
-                  type="date"
-                  value={motValidade}
-                  onChange={(e) => setMotValidade(e.target.value)}
-                  className={`${inputCls} font-mono`}
-                />
-                {cnhStatus === 'vencido' && (
-                  <p className="mt-1 text-[11px] font-medium text-red-700 dark:text-red-400">
-                    Atenção: CNH vencida nesta data.
+
+              {/* Dados Bancários / PIX */}
+              <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#0B0F17] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-white">
+                    Dados Bancários / Chave PIX
                   </p>
-                )}
-                {cnhStatus === 'a_vencer' && (
-                  <p className="mt-1 text-[11px] font-medium text-slate-700 dark:text-white">
-                    Atenção: CNH vence nos próximos 30 dias.
-                  </p>
-                )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {motCpf && (
+                      <button
+                        type="button"
+                        onClick={() => setMotChavePix(motCpf)}
+                        className="rounded border border-slate-300 dark:border-white/[0.1] bg-white dark:bg-[#0F1520] px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                      >
+                        Usar CPF
+                      </button>
+                    )}
+                    {motTelefone && (
+                      <button
+                        type="button"
+                        onClick={() => setMotChavePix(motTelefone)}
+                        className="rounded border border-slate-300 dark:border-white/[0.1] bg-white dark:bg-[#0F1520] px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                      >
+                        Usar Celular
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className={labelCls}>Chave PIX</label>
+                    <input
+                      type="text"
+                      value={motChavePix}
+                      onChange={(e) => setMotChavePix(e.target.value)}
+                      placeholder="CPF, celular, e-mail ou aleatória"
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Banco</label>
+                    <input
+                      type="text"
+                      value={motBancoNome}
+                      onChange={(e) => setMotBancoNome(e.target.value)}
+                      placeholder="Ex.: Nubank, Itaú"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <label className={labelCls}>Titular da Conta</label>
+                      {motNome && (
+                        <button
+                          type="button"
+                          onClick={() => setMotPixTitular(motNome)}
+                          className="mb-1 text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          Mesmo nome
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={motPixTitular}
+                      onChange={(e) => setMotPixTitular(e.target.value)}
+                      placeholder="Nome do titular"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className={labelCls}>Telefone</label>
-                <input
-                  type="text"
-                  value={motTelefone}
-                  onChange={(e) => setMotTelefone(e.target.value)}
-                  placeholder="(11) 90000-0000"
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Placa do Veículo</label>
-                <input
-                  type="text"
-                  list="edit-mot-placas"
-                  value={motPlaca}
-                  onChange={(e) => setMotPlaca(e.target.value.toUpperCase())}
-                  placeholder="ABC1D23 (opcional)"
-                  className={`${inputCls} font-mono uppercase`}
-                />
-                <datalist id="edit-mot-placas">
-                  {veiculos.map((v) => (
-                    <option key={v.id} value={v.placa}>
-                      {v.modelo ? `${v.placa} · ${v.modelo}` : v.placa}
-                    </option>
-                  ))}
-                </datalist>
-              </div>
-              <div>
-                <label className={labelCls}>Rota Padrão (Opcional)</label>
-                <input
-                  type="text"
-                  value={motRotaPadrao}
-                  onChange={(e) => setMotRotaPadrao(e.target.value)}
-                  placeholder="Ex.: DHL Cajamar · Grande SP"
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Diária Padrão (R$)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={motValorDiariaPadrao}
-                  onChange={(e) => setMotValorDiariaPadrao(e.target.value)}
-                  placeholder="0,00"
-                  className={`${inputCls} font-mono`}
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className={labelCls}>Proprietário Vinculado</label>
-                <select
-                  value={motPropId}
-                  onChange={(e) => setMotPropId(e.target.value)}
-                  className={inputCls}
-                >
-                  <option value="">Sem vínculo</option>
-                  {proprietarios.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.nomeCompleto}
-                    </option>
-                  ))}
-                </select>
+
+              {/* Endereço e Contato de Emergência */}
+              <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#0B0F17] p-4 space-y-3">
+                <p className="text-xs font-semibold text-slate-800 dark:text-white">
+                  Endereço & Contato de Emergência
+                </p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className={labelCls}>CEP</label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={motCep}
+                        onChange={(e) => {
+                          const masked = formatCepMask(e.target.value);
+                          setMotCep(masked);
+                          if (normalizeDigitsOnly(masked).length === 8) {
+                            void handleLookupCep(masked);
+                          }
+                        }}
+                        placeholder="00000-000"
+                        className={`${inputCls} font-mono`}
+                      />
+                      <button
+                        type="button"
+                        disabled={cepLoading || normalizeDigitsOnly(motCep).length !== 8}
+                        onClick={() => void handleLookupCep()}
+                        className="rounded-lg border border-slate-300 dark:border-white/[0.1] bg-white dark:bg-[#0F1520] px-2.5 py-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-45 whitespace-nowrap"
+                        title="Buscar CEP"
+                      >
+                        {cepLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Buscar'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className={labelCls}>Endereço Completo</label>
+                    <input
+                      type="text"
+                      value={motEndereco}
+                      onChange={(e) => setMotEndereco(e.target.value)}
+                      placeholder="Rua, número, bairro"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Cidade / UF</label>
+                    <input
+                      type="text"
+                      value={motCidadeUf}
+                      onChange={(e) => setMotCidadeUf(e.target.value)}
+                      placeholder="Ex.: Guarulhos/SP"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Contato de Emergência</label>
+                    <input
+                      type="text"
+                      value={motEmergenciaNome}
+                      onChange={(e) => setMotEmergenciaNome(e.target.value)}
+                      placeholder="Nome (ex.: esposa, pai)"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelCls}>Tel. de Emergência</label>
+                    <input
+                      type="tel"
+                      value={motEmergenciaTel}
+                      onChange={(e) => setMotEmergenciaTel(formatPhoneMask(e.target.value))}
+                      placeholder="(11) 90000-0000"
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -689,6 +950,23 @@ export function EditEntityModal({
               className={inputCls}
             />
           </div>
+
+          {duplicateWarnings.length > 0 && (
+            <div className="flex items-start gap-2 rounded-lg border border-red-300/80 dark:border-red-800/70 bg-red-50/90 dark:bg-red-950/40 px-3.5 py-2.5 text-xs text-red-800 dark:text-red-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+              <div>
+                <p className="font-semibold">Atenção: dado já existe em outro cadastro:</p>
+                <ul className="mt-0.5 list-disc pl-4 text-[11px]">
+                  {duplicateWarnings.map((dup, idx) => (
+                    <li key={`${dup.field}-${dup.existingId}-${idx}`}>
+                      <strong>{dup.field}</strong> já cadastrado em{' '}
+                      <span className="font-medium">{dup.existingLabel}</span>.
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 dark:border-white/[0.07] pt-4">
             <button

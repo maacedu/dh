@@ -1,6 +1,3 @@
-import * as XLSX from 'xlsx';
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import type {
   DiaTrabalhado,
   Documento,
@@ -21,6 +18,7 @@ import type {
 
 export const SITUACAO_LABELS: Record<SituacaoCadastral, string> = {
   aprovado: 'Aprovado',
+  declinio: 'Declínio',
   em_analise: 'Em Análise',
   pendente: 'Em Revisão',
   documentacao_vencida: 'Documentação Vencida',
@@ -139,8 +137,6 @@ export function computeMotoristaPendingFields(m: Partial<Motorista>): string[] {
   if (!m.nomeCompleto?.trim()) missing.push('Nome completo');
   if (!m.cpf?.trim()) missing.push('CPF');
   if (!m.cnh?.trim()) missing.push('CNH');
-  if (!m.categoriaCnh?.trim()) missing.push('Categoria CNH');
-  if (!m.validadeCnh?.trim()) missing.push('Validade da CNH');
   if (!m.telefone?.trim()) missing.push('Telefone');
   return missing;
 }
@@ -176,6 +172,169 @@ export function suggestSituacaoVeiculo(v: Partial<Veiculo>): SituacaoCadastral {
   const validadeStatus = evaluateDateStatus(v.validadeCrlv || '');
   if (validadeStatus === 'vencido') return 'documentacao_vencida';
   return v.situacaoCadastral || 'em_analise';
+}
+
+export function normalizeDigitsOnly(raw: string | undefined | null): string {
+  return (raw || '').replace(/\D/g, '');
+}
+
+export function normalizePlateOnly(raw: string | undefined | null): string {
+  return (raw || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+}
+
+export function isValidBrazilianCpf(raw: string | undefined | null): boolean {
+  const digits = normalizeDigitsOnly(raw);
+  if (digits.length !== 11) return false;
+  if (/^(\d)\1{10}$/.test(digits)) return false;
+
+  let sum = 0;
+  for (let i = 0; i < 9; i += 1) {
+    sum += Number(digits[i]) * (10 - i);
+  }
+  let remainder = (sum * 10) % 11;
+  if (remainder === 10) remainder = 0;
+  if (remainder !== Number(digits[9])) return false;
+
+  sum = 0;
+  for (let i = 0; i < 10; i += 1) {
+    sum += Number(digits[i]) * (11 - i);
+  }
+  remainder = (sum * 10) % 11;
+  if (remainder === 10) remainder = 0;
+  return remainder === Number(digits[10]);
+}
+
+export function formatCpfMask(raw: string | undefined | null): string {
+  const digits = normalizeDigitsOnly(raw).slice(0, 11);
+  if (digits.length <= 3) return digits;
+  if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
+  if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
+  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`;
+}
+
+export function formatPhoneMask(raw: string | undefined | null): string {
+  let digits = normalizeDigitsOnly(raw);
+  if (digits.startsWith('55') && digits.length >= 12) {
+    digits = digits.slice(2);
+  }
+  digits = digits.slice(0, 11);
+  if (!digits) return '';
+  if (digits.length <= 2) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+export function formatCepMask(raw: string | undefined | null): string {
+  const digits = normalizeDigitsOnly(raw).slice(0, 8);
+  if (digits.length <= 5) return digits;
+  return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+}
+
+export function formatPlateMask(raw: string | undefined | null): string {
+  return normalizePlateOnly(raw).slice(0, 7);
+}
+
+export function buildDriverWhatsappUrl(telefoneRaw: string | undefined | null, message?: string): string {
+  let digits = normalizeDigitsOnly(telefoneRaw);
+  if (digits.startsWith('55') && digits.length >= 12) {
+    digits = digits.slice(2);
+  }
+  if (digits.length < 10) return '';
+  const base = `https://wa.me/55${digits}`;
+  return message ? `${base}?text=${encodeURIComponent(message)}` : base;
+}
+
+export const DECLINIO_PRESETS: string[] = [
+  'Reprovado na Gerenciadora de Risco',
+  'Documentação irregular ou pendente',
+  'Falta sem justificativa',
+  'Desistência do motorista',
+  'Veículo fora do perfil operacional',
+];
+
+export interface DuplicateMatch {
+  field: string;
+  existingId: string;
+  existingLabel: string;
+}
+
+export function findMotoristaDuplicates(
+  candidate: { cpf?: string; cnh?: string; telefone?: string; placa?: string },
+  existing: Motorista[],
+  excludeId?: string
+): DuplicateMatch[] {
+  const matches: DuplicateMatch[] = [];
+  const cpf = normalizeDigitsOnly(candidate.cpf);
+  const cnh = normalizeDigitsOnly(candidate.cnh);
+  const tel = normalizeDigitsOnly(candidate.telefone);
+  const placa = normalizePlateOnly(candidate.placa);
+
+  for (const m of existing) {
+    if (excludeId && m.id === excludeId) continue;
+    if (cpf.length >= 11 && normalizeDigitsOnly(m.cpf) === cpf) {
+      matches.push({ field: 'CPF', existingId: m.id, existingLabel: m.nomeCompleto });
+    }
+    if (cnh.length >= 9 && normalizeDigitsOnly(m.cnh) === cnh) {
+      matches.push({ field: 'CNH', existingId: m.id, existingLabel: m.nomeCompleto });
+    }
+    if (tel.length >= 10 && normalizeDigitsOnly(m.telefone) === tel) {
+      matches.push({ field: 'Telefone', existingId: m.id, existingLabel: m.nomeCompleto });
+    }
+    if (placa.length >= 7 && normalizePlateOnly(m.placa) === placa) {
+      matches.push({ field: 'Placa', existingId: m.id, existingLabel: m.nomeCompleto });
+    }
+  }
+  return matches;
+}
+
+export function findVeiculoDuplicates(
+  candidate: { placa?: string; renavam?: string },
+  existing: Veiculo[],
+  excludeId?: string
+): DuplicateMatch[] {
+  const matches: DuplicateMatch[] = [];
+  const placa = normalizePlateOnly(candidate.placa);
+  const renavam = normalizeDigitsOnly(candidate.renavam);
+
+  for (const v of existing) {
+    if (excludeId && v.id === excludeId) continue;
+    if (placa.length >= 7 && normalizePlateOnly(v.placa) === placa) {
+      matches.push({
+        field: 'Placa',
+        existingId: v.id,
+        existingLabel: `${v.placa}${v.modelo ? ` (${v.modelo})` : ''}`,
+      });
+    }
+    if (renavam.length >= 9 && normalizeDigitsOnly(v.renavam) === renavam) {
+      matches.push({
+        field: 'RENAVAM',
+        existingId: v.id,
+        existingLabel: `${v.placa}${v.modelo ? ` (${v.modelo})` : ''}`,
+      });
+    }
+  }
+  return matches;
+}
+
+export function findProprietarioDuplicates(
+  candidate: { cpfCnpj?: string },
+  existing: Proprietario[],
+  excludeId?: string
+): DuplicateMatch[] {
+  const matches: DuplicateMatch[] = [];
+  const docDigits = normalizeDigitsOnly(candidate.cpfCnpj);
+  if (docDigits.length < 11) return matches;
+
+  for (const p of existing) {
+    if (excludeId && p.id === excludeId) continue;
+    if (normalizeDigitsOnly(p.cpfCnpj) === docDigits) {
+      matches.push({ field: 'CPF/CNPJ', existingId: p.id, existingLabel: p.nomeCompleto });
+    }
+  }
+  return matches;
 }
 
 export function generatePendencias(
@@ -291,7 +450,7 @@ export function generatePendencias(
   });
 }
 
-export function exportFleetToExcel(
+export async function exportFleetToExcel(
   motoristas: Motorista[],
   veiculos: Veiculo[],
   proprietarios: Proprietario[],
@@ -300,27 +459,38 @@ export function exportFleetToExcel(
   lancamentos: LancamentoFinanceiro[] = [],
   fretes: Frete[] = [],
   diasTrabalhados: DiaTrabalhado[] = []
-): void {
+): Promise<void> {
+  const XLSX = await import('xlsx');
   const propMap = new Map(proprietarios.map((p) => [p.id, p]));
   const motMap = new Map(motoristas.map((m) => [m.id, m]));
   const veiMap = new Map(veiculos.map((v) => [v.id, v]));
 
   const motoristasRows = motoristas.map((m) => {
-    const linkedVeiPlaca = veiculos.find((v) => v.motoristaId === m.id)?.placa || '';
+    const linkedVei = veiculos.find((v) => v.motoristaId === m.id);
+    const linkedVeiPlaca = linkedVei?.placa || '';
     return {
       'Nome Completo': m.nomeCompleto || '—',
+      'Tipo de Veículo': m.tipoVeiculo || linkedVei?.tipoVeiculo || '—',
       CPF: m.cpf || '—',
       CNH: m.cnh || '—',
-      Categoria: m.categoriaCnh || '—',
-      'Validade CNH': formatDatePtBr(m.validadeCnh),
       Telefone: m.telefone || '—',
       Placa: m.placa || linkedVeiPlaca || '—',
       'Rota Padrão': m.rotaPadrao || '—',
+      'KM Padrão': m.kmPadrao || 0,
       'Diária Padrão (R$)': m.valorDiariaPadrao || 0,
+      'Chave PIX': m.chavePix || '',
+      Banco: m.bancoNome || '',
+      'Titular PIX': m.pixTitular || '',
+      CEP: m.cep || '',
+      Endereço: m.endereco || '',
+      'Cidade/UF': m.cidadeUf || '',
+      'Contato Emergência': m.contatoEmergenciaNome || '',
+      'Tel. Emergência': m.contatoEmergenciaTelefone || '',
       'Proprietário Vinculado': m.proprietarioId
         ? propMap.get(m.proprietarioId)?.nomeCompleto || m.proprietarioId
         : 'Sem vínculo',
       'Situação Cadastral': SITUACAO_LABELS[m.situacaoCadastral] || m.situacaoCadastral,
+      'Motivo do Declínio': m.motivoDeclinio || '',
       Observações: m.observacoes || '',
     };
   });
@@ -391,31 +561,51 @@ export function exportFleetToExcel(
     Observações: l.observacoes || '',
   }));
 
-  const fretesRows = fretes.map((f) => ({
-    Cliente: f.cliente,
-    Origem: f.origem || '—',
-    Destino: f.destino || '—',
-    'Data Saída': f.dataSaida ? formatDatePtBr(f.dataSaida) : '—',
-    'Valor Frete': f.valorFrete,
-    'Valor Repasse': f.valorRepasse,
-    Status: STATUS_FRETE_LABELS[f.status] || f.status,
-    Proprietário: f.proprietarioId ? propMap.get(f.proprietarioId)?.nomeCompleto || '—' : '—',
-    Motorista: f.motoristaId ? motMap.get(f.motoristaId)?.nomeCompleto || '—' : '—',
-    Veículo: f.veiculoId ? veiMap.get(f.veiculoId)?.placa || '—' : '—',
-    Observações: f.observacoes || '',
-  }));
+  const fretesRows = fretes.map((f) => {
+    const lucro = Math.round(((f.valorFrete || 0) - (f.valorRepasse || 0)) * 100) / 100;
+    return {
+      Cliente: f.cliente,
+      Origem: f.origem || '—',
+      Destino: f.destino || '—',
+      'Data Saída': f.dataSaida ? formatDatePtBr(f.dataSaida) : '—',
+      Veículo: f.tipoVeiculo || (f.veiculoId ? veiMap.get(f.veiculoId)?.tipoVeiculo || '—' : '—'),
+      'KM Rodado': f.kmRodado || 0,
+      'Valor Frete': f.valorFrete,
+      'Valor Repasse': f.valorRepasse,
+      'Lucro (R$)': lucro,
+      Status: STATUS_FRETE_LABELS[f.status] || f.status,
+      Proprietário: f.proprietarioId ? propMap.get(f.proprietarioId)?.nomeCompleto || '—' : '—',
+      Motorista: f.motoristaId ? motMap.get(f.motoristaId)?.nomeCompleto || '—' : '—',
+      Placa: f.veiculoId ? veiMap.get(f.veiculoId)?.placa || '—' : '—',
+      Observações: f.observacoes || '',
+    };
+  });
 
-  const diasRows = diasTrabalhados.map((d) => ({
-    Data: formatDatePtBr(d.data),
-    Motorista: motMap.get(d.motoristaId)?.nomeCompleto || '—',
-    Placa: d.placa || veiMap.get(d.veiculoId)?.placa || '—',
-    Proprietário: d.proprietarioId ? propMap.get(d.proprietarioId)?.nomeCompleto || '—' : '—',
-    'Rota / Operação': d.rota || '—',
-    Modalidade: TURNO_TRABALHO_LABELS[d.turno] || d.turno,
-    'Valor Diária': d.valorDiaria,
-    Status: STATUS_DIA_LABELS[d.status] || d.status,
-    Observações: d.observacoes || '',
-  }));
+  const diasRows = diasTrabalhados.map((d) => {
+    const valorCliente = d.valorCliente ?? 0;
+    const valorRepasse = d.valorDiaria ?? 0;
+    const lucro =
+      d.lucroEmpresa !== undefined
+        ? d.lucroEmpresa
+        : valorCliente > 0
+          ? Math.round((valorCliente - valorRepasse) * 100) / 100
+          : 0;
+    return {
+      Data: formatDatePtBr(d.data),
+      Motorista: motMap.get(d.motoristaId)?.nomeCompleto || '—',
+      Placa: d.placa || veiMap.get(d.veiculoId)?.placa || '—',
+      Veículo: d.tipoVeiculo || veiMap.get(d.veiculoId)?.tipoVeiculo || '—',
+      KM: d.kmRodado || 0,
+      Proprietário: d.proprietarioId ? propMap.get(d.proprietarioId)?.nomeCompleto || '—' : '—',
+      'Rota / Operação': d.rota || '—',
+      Modalidade: TURNO_TRABALHO_LABELS[d.turno] || d.turno,
+      'Valor Cliente (R$)': valorCliente,
+      'Repasse Motorista (R$)': valorRepasse,
+      'Lucro El Nathan (R$)': lucro,
+      Status: STATUS_DIA_LABELS[d.status] || d.status,
+      Observações: d.observacoes || '',
+    };
+  });
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(motoristasRows), 'Motoristas');
@@ -438,7 +628,37 @@ export function exportFleetToExcel(
   XLSX.writeFile(wb, `El_Nathan_Transportes_Cadastros_${getTodayIso()}.xlsx`);
 }
 
-export function exportWorkdaysPdf(params: {
+export async function downloadMotoristasImportTemplate(): Promise<void> {
+  const XLSX = await import('xlsx');
+  const sampleRows = [
+    {
+      'Nome Completo': 'João da Silva Exemplo',
+      'Tipo de Veículo': 'Van',
+      CPF: '000.000.000-00',
+      CNH: '12345678900',
+      Telefone: '(11) 99999-8888',
+      Placa: 'ABC1D23',
+      'Rota Padrão': 'Guarulhos · Grande SP',
+      'KM Padrão': 45,
+      'Diária Padrão': 250,
+      'Chave PIX': '000.000.000-00',
+      Banco: 'Nubank',
+      'Titular PIX': 'João da Silva Exemplo',
+      CEP: '01310-100',
+      Endereço: 'Av. Paulista, 1000',
+      'Cidade/UF': 'São Paulo/SP',
+      'Contato Emergência': 'Maria da Silva',
+      'Tel. Emergência': '(11) 98888-7777',
+      Situação: 'em_analise',
+      Observações: 'Linha de exemplo — substitua pelos seus motoristas',
+    },
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sampleRows), 'Motoristas');
+  XLSX.writeFile(wb, 'Modelo_Importacao_Motoristas_El_Nathan.xlsx');
+}
+
+export async function exportWorkdaysPdf(params: {
   monthLabel: string;
   yearMonth: string;
   periodLabel: string;
@@ -447,7 +667,11 @@ export function exportWorkdaysPdf(params: {
   motoristas: Motorista[];
   proprietarios: Proprietario[];
   veiculos: Veiculo[];
-}): void {
+}): Promise<void> {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
   const { monthLabel, yearMonth, periodLabel, dias, motorista, motoristas, proprietarios, veiculos } =
     params;
   const motMap = new Map(motoristas.map((m) => [m.id, m]));
@@ -461,6 +685,13 @@ export function exportWorkdaysPdf(params: {
   ).length;
   const folgasFaltasCount = sortedDias.filter((d) => d.status !== 'trabalhado').length;
   const totalValor = sortedDias.reduce((acc, d) => acc + (d.valorDiaria || 0), 0);
+  const totalCliente = sortedDias.reduce((acc, d) => acc + (d.valorCliente || 0), 0);
+  const totalLucro = sortedDias.reduce((acc, d) => {
+    if (d.lucroEmpresa !== undefined) return acc + d.lucroEmpresa;
+    if ((d.valorCliente || 0) > 0) return acc + ((d.valorCliente || 0) - (d.valorDiaria || 0));
+    return acc;
+  }, 0);
+  const hasFinancialClientData = totalCliente > 0 || sortedDias.some((d) => d.lucroEmpresa !== undefined);
 
   const docPdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
@@ -515,21 +746,47 @@ export function exportWorkdaysPdf(params: {
   }
 
   const head = motorista
-    ? [['Data', 'Rota / Operação', 'Placa', 'Turno', 'Status', 'Valor (R$)']]
-    : [['Data', 'Motorista', 'Rota / Operação', 'Placa', 'Turno', 'Status', 'Valor (R$)']];
+    ? [['Data', 'Rota / Operação', 'Placa', 'KM / Veíc.', 'Status', 'Cliente', 'Repasse', 'Lucro']]
+    : [['Data', 'Motorista', 'Rota / Operação', 'KM / Veíc.', 'Status', 'Cliente', 'Repasse', 'Lucro']];
 
   const body = sortedDias.map((d) => {
     const motName = motMap.get(d.motoristaId)?.nomeCompleto || '—';
     const plate = d.placa || veiMap.get(d.veiculoId)?.placa || '—';
-    const baseRow = [
+    const veicTipo = d.tipoVeiculo || veiMap.get(d.veiculoId)?.tipoVeiculo || '';
+    const kmVeicLabel =
+      d.kmRodado || veicTipo
+        ? `${d.kmRodado ? `${d.kmRodado} km` : '—'}${veicTipo ? ` · ${veicTipo}` : ''}`
+        : '—';
+    const valCli = d.valorCliente || 0;
+    const valRep = d.valorDiaria || 0;
+    const valLucro =
+      d.lucroEmpresa !== undefined
+        ? d.lucroEmpresa
+        : valCli > 0
+          ? Math.round((valCli - valRep) * 100) / 100
+          : 0;
+    if (motorista) {
+      return [
+        formatDatePtBr(d.data),
+        d.rota || '—',
+        plate,
+        kmVeicLabel,
+        STATUS_DIA_LABELS[d.status] || d.status,
+        valCli > 0 ? formatBrl(valCli) : '—',
+        formatBrl(valRep),
+        valCli > 0 || d.lucroEmpresa !== undefined ? formatBrl(valLucro) : '—',
+      ];
+    }
+    return [
       formatDatePtBr(d.data),
+      motName,
       d.rota || '—',
-      plate,
-      TURNO_TRABALHO_LABELS[d.turno] || d.turno,
+      kmVeicLabel,
       STATUS_DIA_LABELS[d.status] || d.status,
-      formatBrl(d.valorDiaria || 0),
+      valCli > 0 ? formatBrl(valCli) : '—',
+      formatBrl(valRep),
+      valCli > 0 || d.lucroEmpresa !== undefined ? formatBrl(valLucro) : '—',
     ];
-    return motorista ? baseRow : [baseRow[0], motName, ...baseRow.slice(1)];
   });
 
   autoTable(docPdf, {
@@ -538,14 +795,10 @@ export function exportWorkdaysPdf(params: {
     body:
       body.length > 0
         ? body
-        : [
-            motorista
-              ? ['Sem registros no período', '', '', '', '', '']
-              : ['Sem registros no período', '', '', '', '', '', ''],
-          ],
+        : [['Sem registros no período', '', '', '', '', '', '', '']],
     styles: {
-      fontSize: 8.2,
-      cellPadding: 2.5,
+      fontSize: 7.5,
+      cellPadding: 2.2,
       textColor: [30, 41, 59],
     },
     headStyles: {
@@ -556,9 +809,11 @@ export function exportWorkdaysPdf(params: {
     alternateRowStyles: {
       fillColor: [248, 250, 252],
     },
-    columnStyles: motorista
-      ? { 5: { halign: 'right', fontStyle: 'bold' } }
-      : { 6: { halign: 'right', fontStyle: 'bold' } },
+    columnStyles: {
+      5: { halign: 'right' },
+      6: { halign: 'right', fontStyle: 'bold' },
+      7: { halign: 'right', fontStyle: 'bold' },
+    },
     margin: { left: 14, right: 14 },
   });
 
@@ -567,16 +822,17 @@ export function exportWorkdaysPdf(params: {
       cursorY + 20) + 8;
 
   let summaryY = finalY;
-  if (summaryY + 20 > 282) {
+  const boxHeight = hasFinancialClientData ? 24 : 18;
+  if (summaryY + boxHeight + 4 > 282) {
     docPdf.addPage();
     summaryY = 20;
   }
   docPdf.setFillColor(236, 253, 245);
   docPdf.setDrawColor(167, 243, 208);
-  docPdf.roundedRect(14, summaryY, 182, 18, 2, 2, 'FD');
+  docPdf.roundedRect(14, summaryY, 182, boxHeight, 2, 2, 'FD');
 
   docPdf.setFont('helvetica', 'normal');
-  docPdf.setFontSize(9);
+  docPdf.setFontSize(8.8);
   docPdf.setTextColor(6, 95, 70);
   docPdf.text(
     `Trabalhados: ${trabalhadosCount} dia(s)   ·   Extras: ${extrasCount}   ·   Folgas/Faltas/Feriados: ${folgasFaltasCount}`,
@@ -584,10 +840,19 @@ export function exportWorkdaysPdf(params: {
     summaryY + 7
   );
   docPdf.setFont('helvetica', 'bold');
-  docPdf.setFontSize(11);
-  docPdf.text(`TOTAL DO PERÍODO: ${formatBrl(totalValor)}`, 192, summaryY + 13.2, {
-    align: 'right',
-  });
+  docPdf.setFontSize(10.5);
+  if (hasFinancialClientData) {
+    docPdf.text(
+      `Cliente: ${formatBrl(totalCliente)}   ·   Repasse: ${formatBrl(totalValor)}   ·   Lucro: ${formatBrl(totalLucro)}`,
+      192,
+      summaryY + 18,
+      { align: 'right' }
+    );
+  } else {
+    docPdf.text(`TOTAL REPASSE NO PERÍODO: ${formatBrl(totalValor)}`, 192, summaryY + 13.2, {
+      align: 'right',
+    });
+  }
 
   const safeSlug = (motorista ? motorista.nomeCompleto : 'Folha_Completa')
     .normalize('NFD')
@@ -596,4 +861,113 @@ export function exportWorkdaysPdf(params: {
     .replace(/^_|_$/g, '');
 
   docPdf.save(`El_Nathan_Diarias_${safeSlug}_${yearMonth}.pdf`);
+}
+
+export async function exportDriverExtratoPdf(params: {
+  motoristaNome: string;
+  monthLabel: string;
+  yearMonth: string;
+  periodLabel: string;
+  extratos: Array<{
+    data: string;
+    rota: string;
+    placa: string;
+    kmRodado: number;
+    tipoVeiculo: string;
+    status: string;
+    valorRepasse: number;
+  }>;
+  despesasTotal: number;
+  extrasTotal: number;
+}): Promise<void> {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+  const {
+    motoristaNome,
+    monthLabel,
+    yearMonth,
+    periodLabel,
+    extratos,
+    despesasTotal,
+    extrasTotal,
+  } = params;
+
+  const sorted = [...extratos].sort((a, b) => a.data.localeCompare(b.data));
+  const totalRepasse = sorted.reduce((acc, item) => acc + (item.valorRepasse || 0), 0);
+  const saldoLiquido = Math.round((totalRepasse + extrasTotal - despesasTotal) * 100) / 100;
+
+  const docPdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+
+  docPdf.setFillColor(15, 23, 42);
+  docPdf.rect(0, 0, 210, 28, 'F');
+  docPdf.setTextColor(255, 255, 255);
+  docPdf.setFont('helvetica', 'bold');
+  docPdf.setFontSize(15);
+  docPdf.text('EL NATHAN TRANSPORTES', 14, 12);
+  docPdf.setFont('helvetica', 'normal');
+  docPdf.setFontSize(9.5);
+  docPdf.text(`Extrato de Repasses · ${monthLabel} (${periodLabel})`, 14, 19.5);
+  docPdf.setFontSize(8);
+  docPdf.setTextColor(203, 213, 225);
+  docPdf.text(`Emitido em ${formatDatePtBr(getTodayIso())}`, 196, 12, { align: 'right' });
+
+  docPdf.setTextColor(15, 23, 42);
+  docPdf.setFont('helvetica', 'bold');
+  docPdf.setFontSize(11);
+  docPdf.text(`Motorista: ${motoristaNome}`, 14, 38);
+
+  autoTable(docPdf, {
+    startY: 44,
+    head: [['Data', 'Rota / Operação', 'Placa', 'KM / Veículo', 'Status', 'Repasse (R$)']],
+    body:
+      sorted.length > 0
+        ? sorted.map((item) => [
+            formatDatePtBr(item.data),
+            item.rota || '—',
+            item.placa || '—',
+            item.kmRodado || item.tipoVeiculo
+              ? `${item.kmRodado ? `${item.kmRodado} km` : '—'}${item.tipoVeiculo ? ` · ${item.tipoVeiculo}` : ''}`
+              : '—',
+            STATUS_DIA_LABELS[item.status as StatusDiaTrabalhado] ||
+              STATUS_FRETE_LABELS[item.status as StatusFrete] ||
+              item.status,
+            formatBrl(item.valorRepasse || 0),
+          ])
+        : [['Sem lançamentos no período', '', '', '', '', '']],
+    styles: { fontSize: 8.2, cellPadding: 2.5, textColor: [30, 41, 59] },
+    headStyles: { fillColor: [30, 64, 175], textColor: [255, 255, 255], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: { 5: { halign: 'right', fontStyle: 'bold' } },
+    margin: { left: 14, right: 14 },
+  });
+
+  const finalY =
+    ((docPdf as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY || 64) + 8;
+
+  docPdf.setFillColor(236, 253, 245);
+  docPdf.setDrawColor(167, 243, 208);
+  docPdf.roundedRect(14, finalY, 182, 24, 2, 2, 'FD');
+  docPdf.setFont('helvetica', 'normal');
+  docPdf.setFontSize(9);
+  docPdf.setTextColor(6, 95, 70);
+  docPdf.text(
+    `Total de Repasses: ${formatBrl(totalRepasse)}   ·   Entradas Extras: ${formatBrl(extrasTotal)}   ·   Meus Gastos: ${formatBrl(despesasTotal)}`,
+    18,
+    finalY + 8
+  );
+  docPdf.setFont('helvetica', 'bold');
+  docPdf.setFontSize(11);
+  docPdf.text(`SALDO LÍQUIDO NO PERÍODO: ${formatBrl(saldoLiquido)}`, 192, finalY + 18, {
+    align: 'right',
+  });
+
+  const safeSlug = motoristaNome
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_|_$/g, '');
+
+  docPdf.save(`Extrato_Motorista_${safeSlug}_${yearMonth}.pdf`);
 }

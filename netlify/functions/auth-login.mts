@@ -10,8 +10,16 @@ export default async (req: Request): Promise<Response> => {
 
   try {
     const body = (await req.json()) as { password?: string };
-    const result = handleLoginRequest(body?.password);
-    return Response.json(result.body, { status: result.status });
+    const clientIp =
+      req.headers.get('x-nf-client-connection-ip') ||
+      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      'netlify';
+    const result = handleLoginRequest(body?.password, clientIp);
+    const headers: Record<string, string> = {};
+    if (result.retryAfterSeconds) {
+      headers['Retry-After'] = String(result.retryAfterSeconds);
+    }
+    return Response.json(result.body, { status: result.status, headers });
   } catch {
     return Response.json({ error: 'Requisição inválida.' }, { status: 400 });
   }

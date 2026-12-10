@@ -1,5 +1,5 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getApps, initializeApp } from 'firebase/app';
+import { getAuth, type Auth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import {
   deleteObject,
@@ -10,11 +10,17 @@ import {
 } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const app = getApps().find((a) => a.name === '[DEFAULT]') ?? initializeApp(firebaseConfig);
 export const firebaseProjectId = firebaseConfig.projectId;
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
+
+export function getProvisioningAuth(): Auth {
+  const existing = getApps().find((a) => a.name === 'driver-provision');
+  const provApp = existing ?? initializeApp(firebaseConfig, 'driver-provision');
+  return getAuth(provApp);
+}
 
 export async function uploadFleetDocumentFile(
   uid: string,
@@ -123,4 +129,32 @@ export async function testFirestoreConnection(): Promise<void> {
       console.error('Verifique a configuração do Firebase Firestore.');
     }
   }
+}
+
+export function extractFriendlyErrorMessage(
+  err: unknown,
+  fallback = 'Ocorreu um erro ao processar a solicitação.'
+): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (!raw) return fallback;
+
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+      if (typeof parsed.error === 'string' && parsed.error) {
+        const lower = parsed.error.toLowerCase();
+        if (lower.includes('missing or insufficient permissions') || lower.includes('permission-denied')) {
+          return 'Permissão insuficiente no banco de dados. Verifique sua sessão e tente novamente.';
+        }
+        if (lower.includes('network') || lower.includes('offline')) {
+          return 'Sem conexão com o servidor. Verifique sua internet e tente novamente.';
+        }
+        return parsed.error;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  return raw;
 }

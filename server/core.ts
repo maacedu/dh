@@ -81,6 +81,21 @@ export function verifySessionToken(token: string | undefined | null): boolean {
   }
 }
 
+const LOGIN_WINDOW_MS = 5 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 8;
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function pruneExpiredAttempts(now: number) {
+  if (loginAttempts.size <= 500) return;
+  for (const [key, entry] of loginAttempts.entries()) {
+    if (entry.resetAt <= now) loginAttempts.delete(key);
+  }
+}
+
+export function resetLoginRateLimitForTests() {
+  loginAttempts.clear();
+}
+
 export function verifyAccessPassword(candidate: string): boolean {
   const a = Buffer.from(candidate);
   const b = Buffer.from(ACCESS_PASSWORD);
@@ -132,17 +147,47 @@ export async function verifyFirebaseUser(
   }
 }
 
-export function handleLoginRequest(password: unknown): {
+export function handleLoginRequest(
+  password: unknown,
+  clientKey = 'global'
+): {
   status: number;
   body: Record<string, unknown>;
+  retryAfterSeconds?: number;
 } {
-  if (typeof password !== 'string' || !verifyAccessPassword(password.trim())) {
+  const now = Date.now();
+  pruneExpiredAttempts(now);
+
+  const normalizedKey = (clientKey || 'global').slice(0, 120);
+  const entry = loginAttempts.get(normalizedKey);
+  if (entry && entry.resetAt > now && entry.count >= LOGIN_MAX_ATTEMPTS) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
     return {
-      status: 401,
-      body: { error: 'Senha incorreta. Verifique e tente novamente.' },
+      status: 429,
+      retryAfterSeconds,
+      body: {
+        error: `Muitas tentativas incorretas. Aguarde ${Math.ceil(retryAfterSeconds / 60)} min e tente novamente.`,
+      },
     };
   }
 
+  if (typeof password !== 'string' || !verifyAccessPassword(password.trim())) {
+    const current = entry && entry.resetAt > now ? entry : { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+    current.count += 1;
+    loginAttempts.set(normalizedKey, current);
+    const remaining = Math.max(0, LOGIN_MAX_ATTEMPTS - current.count);
+    return {
+      status: 401,
+      body: {
+        error:
+          remaining > 0 && remaining <= 3
+            ? `Senha incorreta. Restam ${remaining} tentativa(s) antes do bloqueio temporário.`
+            : 'Senha incorreta. Verifique e tente novamente.',
+      },
+    };
+  }
+
+  loginAttempts.delete(normalizedKey);
   const sessionToken = createSessionToken();
   return {
     status: 200,
@@ -375,4 +420,104 @@ export async function handleExtractDocumentRequest(params: {
       },
     };
   }
+}
+
+export async function handleDriverRecoveryDispatchRequest(params: {
+  sessionToken?: string | null;
+  authHeader?: string | null;
+  body: {
+    telefoneDigits?: string;
+    motoristaNome?: string;
+    mensagem?: string;
+  };
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  const hasValidSession = verifySessionToken(params.sessionToken);
+  const verifiedUser = hasValidSession
+    ? { uid: 'session-operator', email: OPERATOR_EMAIL }
+    : await verifyFirebaseUser(params.authHeader);
+
+  if (!verifiedUser) {
+    return {
+      status: 401,
+      body: { error: 'Sessão administrativa não autorizada.' },
+    };
+  }
+
+  const rawDigits = (params.body.telefoneDigits || '').replace(/\D/g, '');
+  const cleanDigits =
+    rawDigits.startsWith('55') && rawDigits.length >= 12 ? rawDigits.slice(2) : rawDigits;
+  const e164Phone = cleanDigits ? `+55${cleanDigits}` : '';
+  const mensagem = (params.body.mensagem || '').trim().slice(0, 600);
+
+  if (!e164Phone || cleanDigits.length < 10 || !mensagem) {
+    return {
+      status: 400,
+      body: { error: 'Telefone ou mensagem inválida.' },
+    };
+  }
+
+  const whatsappWebhook = process.env.WHATSAPP_WEBHOOK_URL?.trim();
+  if (whatsappWebhook) {
+    try {
+      const resp = await fetch(whatsappWebhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: `55${cleanDigits}`,
+          telefone: e164Phone,
+          motoristaNome: (params.body.motoristaNome || '').slice(0, 120),
+          message: mensagem,
+        }),
+      });
+      if (resp.ok) {
+        return {
+          status: 200,
+          body: { ok: true, sentAutomatically: true, provider: 'whatsapp_webhook' },
+        };
+      }
+    } catch {
+      // fall through to Twilio or manual WhatsApp link
+    }
+  }
+
+  const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
+  const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const twilioFrom = process.env.TWILIO_FROM_NUMBER?.trim();
+  if (twilioSid && twilioToken && twilioFrom) {
+    try {
+      const form = new URLSearchParams({
+        To: e164Phone,
+        From: twilioFrom,
+        Body: mensagem,
+      });
+      const resp = await fetch(
+        `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioSid)}/Messages.json`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${Buffer.from(`${twilioSid}:${twilioToken}`).toString('base64')}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: form.toString(),
+        }
+      );
+      if (resp.ok) {
+        return {
+          status: 200,
+          body: { ok: true, sentAutomatically: true, provider: 'twilio_sms' },
+        };
+      }
+    } catch {
+      // fall through to manual WhatsApp link
+    }
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      sentAutomatically: false,
+      provider: 'whatsapp_link',
+    },
+  };
 }
